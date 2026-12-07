@@ -1,6 +1,7 @@
 import {
     InternalServerErrorException,
     Logger,
+    ServiceUnavailableException,
     OnModuleDestroy,
     OnModuleInit,
 } from '@nestjs/common';
@@ -17,7 +18,8 @@ type DocumentChunkSearchRow = {
     distance: number;
 };
 
-const SETUP_HINT = 'Run `npm run db:setup` (sql/001_document_chunk.sql) against DATABASE_URL first.';
+const SETUP_HINT =
+    'Create the schema with `npm run db:setup` (in the Docker image: `npm run db:setup:prod`) against DATABASE_URL.';
 
 /**
  * Postgres + pgvector store with plain parameterized SQL (no ORM).
@@ -29,7 +31,7 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
     private readonly logger = new Logger(PgVectorStore.name);
     private readonly pool: Pool;
 
-    /** Dimension of document_chunk.embedding, read from the catalog at startup. */
+    /** Dimension of document_chunk.embedding, read from the catalog; 0 until the schema has been verified. */
     private dimensions = 0;
 
     /**
@@ -42,24 +44,48 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
         this.pool = new Pool({ connectionString });
     }
 
+    /**
+     * Verifies the schema at startup but never blocks it: a missing schema or an unreachable database
+     * only logs a warning, so the app (and its health check) stays up and the schema can be created from
+     * inside the running container. Vector operations re-check and answer 503 until the schema exists.
+     */
     async onModuleInit(): Promise<void> {
-        const extension = await this.pool.query<{ extversion: string }>(
-            `SELECT extversion FROM pg_extension WHERE extname = 'vector'`,
-        );
-        if (extension.rowCount === 0) {
-            throw new Error(`pgvector extension is not installed. ${SETUP_HINT}`);
+        try {
+            await this.verifySchema();
+        } catch (error: unknown) {
+            this.logger.warn(
+                `Vector store not ready: ${error instanceof Error ? error.message : String(error)} ` +
+                    'The API is up; reindex and chat return 503 until this is fixed.',
+            );
+        }
+    }
+
+    /** Reads pgvector version and embedding dimensions; throws 503 with a setup hint when missing. */
+    private async verifySchema(): Promise<void> {
+        let extension;
+        let column;
+        try {
+            extension = await this.pool.query<{ extversion: string }>(
+                `SELECT extversion FROM pg_extension WHERE extname = 'vector'`,
+            );
+            // For a vector(n) column, atttypmod holds n.
+            column = await this.pool.query<{ atttypmod: number }>(
+                `SELECT atttypmod
+                   FROM pg_attribute
+                  WHERE attrelid = to_regclass('document_chunk')
+                    AND attname = 'embedding'
+                    AND NOT attisdropped`,
+            );
+        } catch (error: unknown) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new ServiceUnavailableException(`Cannot reach the database (${detail}). Check DATABASE_URL.`);
         }
 
-        // For a vector(n) column, atttypmod holds n.
-        const column = await this.pool.query<{ atttypmod: number }>(
-            `SELECT atttypmod
-               FROM pg_attribute
-              WHERE attrelid = to_regclass('document_chunk')
-                AND attname = 'embedding'
-                AND NOT attisdropped`,
-        );
+        if (extension.rowCount === 0) {
+            throw new ServiceUnavailableException(`pgvector extension is not installed. ${SETUP_HINT}`);
+        }
         if (column.rowCount === 0) {
-            throw new Error(`Table document_chunk was not found. ${SETUP_HINT}`);
+            throw new ServiceUnavailableException(`Table document_chunk was not found. ${SETUP_HINT}`);
         }
 
         const version = extension.rows[0].extversion;
@@ -71,11 +97,19 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
         );
     }
 
+    /** Lazily (re)verifies the schema, so creating it while the app runs needs no restart. */
+    private async ensureReady(): Promise<void> {
+        if (this.dimensions === 0) {
+            await this.verifySchema();
+        }
+    }
+
     async onModuleDestroy(): Promise<void> {
         await this.pool.end();
     }
 
     async replaceTenant(appId: string, embedModel: string, chunks: ChunkRecord[]): Promise<void> {
+        await this.ensureReady();
         chunks.forEach((chunk) => this.assertDimensions(chunk.embedding, chunk.file));
 
         await this.inTransaction(async (client) => {
@@ -109,6 +143,7 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
         queryEmbedding: number[],
         topK: number,
     ): Promise<ScoredChunk[]> {
+        await this.ensureReady();
         this.assertDimensions(queryEmbedding, 'question');
 
         // MATERIALIZED keeps the planner from merging the CTE, so the outer ORDER BY

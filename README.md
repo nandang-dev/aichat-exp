@@ -97,7 +97,7 @@ On [Coolify](https://coolify.io):
 2. Port **3000**.
 3. Environment variables: the same keys as `.env.example` (mark `LLM_API_KEY` and `DATABASE_URL` as secrets). Postgres needs the pgvector extension, e.g. the `pgvector/pgvector:pg17` image.
 4. Persistent storage: mount a volume on `/app/docs` to keep uploaded documents across deploys (and on `/app/data` when `VECTOR_STORE=json`). An empty volume hides the bundled demo documents.
-5. After the first deploy, create the schema once from the container terminal: `npm run db:setup:prod`. Then `POST /rag/reindex` for each tenant.
+5. After the first deploy, create the schema once from the container terminal: `npm run db:setup:prod` (it also creates the database). Until then the app stays up and healthy, and reindex/chat answer 503 with this hint. Then `POST /rag/reindex` for each tenant.
 
 ## Configuration
 
