@@ -1,4 +1,14 @@
+import { ConflictException } from '@nestjs/common';
+
 export const VECTOR_STORE = Symbol('VECTOR_STORE');
+
+export class EmbedModelMismatchError extends ConflictException {
+    constructor(appId: string, indexedWith: string, current: string) {
+        super(
+            `Index for "${appId}" was built with ${indexedWith}, but EMBED_MODEL is ${current}. Run POST /rag/reindex for this appId.`,
+        );
+    }
+}
 
 export type VectorStoreKind = 'json' | 'pgvector';
 
@@ -26,6 +36,10 @@ export interface VectorStore {
     /** Atomically replace every chunk of a tenant with the given set. */
     replaceTenant(appId: string, embedModel: string, chunks: ChunkRecord[]): Promise<void>;
 
-    /** Top-K chunks of a tenant by cosine similarity, highest score first. */
-    search(appId: string, queryEmbedding: number[], topK: number): Promise<ScoredChunk[]>;
+    /**
+     * Top-K chunks of a tenant by cosine similarity, highest score first.
+     * Only chunks embedded with embedModel are compared: vectors from different models are not comparable.
+     * Throws EmbedModelMismatchError when the tenant was indexed with another model; returns [] when it has no chunks.
+     */
+    search(appId: string, embedModel: string, queryEmbedding: number[], topK: number): Promise<ScoredChunk[]>;
 }

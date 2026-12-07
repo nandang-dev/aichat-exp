@@ -5,7 +5,8 @@ import {
     OnModuleInit,
 } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
-import { ChunkRecord, ScoredChunk, VectorStore } from './vector-store.interface';
+import { EmbedModelMismatchError } from './vector-store.interface';
+import type { ChunkRecord, ScoredChunk, VectorStore } from './vector-store.interface';
 
 /** Row shape of the search query; property names follow the database columns. */
 type DocumentChunkSearchRow = {
@@ -102,7 +103,12 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
         });
     }
 
-    async search(appId: string, queryEmbedding: number[], topK: number): Promise<ScoredChunk[]> {
+    async search(
+        appId: string,
+        embedModel: string,
+        queryEmbedding: number[],
+        topK: number,
+    ): Promise<ScoredChunk[]> {
         this.assertDimensions(queryEmbedding, 'question');
 
         // MATERIALIZED keeps the planner from merging the CTE, so the outer ORDER BY
@@ -113,11 +119,12 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
                        embedding <=> $2::vector AS distance
                   FROM document_chunk
                  WHERE app_id = $1
+                   AND embed_model = $4
                  ORDER BY distance
                  LIMIT $3
             )
             SELECT * FROM candidate ORDER BY distance`;
-        const params = [appId, toVectorLiteral(queryEmbedding), topK];
+        const params = [appId, toVectorLiteral(queryEmbedding), topK, embedModel];
 
         const rows = this.iterativeScan
             ? await this.inTransaction(async (client) => {
@@ -125,6 +132,17 @@ export class PgVectorStore implements VectorStore, OnModuleInit, OnModuleDestroy
                   return (await client.query<DocumentChunkSearchRow>(sql, params)).rows;
               })
             : (await this.pool.query<DocumentChunkSearchRow>(sql, params)).rows;
+
+        if (rows.length === 0) {
+            // Empty tenant, or a tenant indexed with a different model? Tell them apart for a useful error.
+            const other = await this.pool.query<{ embed_model: string }>(
+                'SELECT embed_model FROM document_chunk WHERE app_id = $1 LIMIT 1',
+                [appId],
+            );
+            if (other.rowCount) {
+                throw new EmbedModelMismatchError(appId, other.rows[0].embed_model, embedModel);
+            }
+        }
 
         return rows.map((row) => ({
             appId: row.app_id,

@@ -38,7 +38,7 @@ describe('JsonVectorStore', () => {
       chunk('demo', 'mid', [1, 1]),
     ]);
 
-    const results = await store.search('demo', [1, 0], 2);
+    const results = await store.search('demo', 'm', [1, 0], 2);
 
     expect(results.map((r) => r.file)).toEqual(['near', 'mid']);
     expect(results[0]).not.toHaveProperty('embedding');
@@ -49,11 +49,19 @@ describe('JsonVectorStore', () => {
     await store.replaceTenant('b', 'm', [chunk('b', 'other', [1, 0])]);
     await store.replaceTenant('a', 'm', [chunk('a', 'new', [1, 0])]);
 
-    expect((await store.search('a', [1, 0], 5)).map((r) => r.file)).toEqual(['new']);
-    expect((await store.search('b', [1, 0], 5)).map((r) => r.file)).toEqual(['other']);
+    expect((await store.search('a', 'm', [1, 0], 5)).map((r) => r.file)).toEqual(['new']);
+    expect((await store.search('b', 'm', [1, 0], 5)).map((r) => r.file)).toEqual(['other']);
+  });
+
+  it('refuses to compare vectors from a different embedding model', async () => {
+    await store.replaceTenant('demo', 'model-a', [chunk('demo', 'x', [1, 0])]);
+
+    await expect(store.search('demo', 'model-b', [1, 0], 3)).rejects.toThrow(
+      'built with model-a, but EMBED_MODEL is model-b',
+    );
   });
 
   it('returns an empty list for a tenant that was never indexed', async () => {
-    expect(await store.search('missing', [1, 0], 3)).toEqual([]);
+    expect(await store.search('missing', 'm', [1, 0], 3)).toEqual([]);
   });
 });

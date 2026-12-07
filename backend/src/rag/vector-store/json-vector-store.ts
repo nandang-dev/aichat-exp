@@ -1,6 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { ChunkRecord, ScoredChunk, VectorStore } from './vector-store.interface';
+import { EmbedModelMismatchError } from './vector-store.interface';
+import type { ChunkRecord, ScoredChunk, VectorStore } from './vector-store.interface';
+
+type JsonIndexFile = {
+    embedModel: string;
+    chunks: ChunkRecord[];
+};
 
 /**
  * Zero-dependency store: one JSON file per tenant, brute-force cosine similarity.
@@ -11,25 +17,32 @@ export class JsonVectorStore implements VectorStore {
 
     constructor(private readonly dataDir: string) {}
 
-    replaceTenant(appId: string, _embedModel: string, chunks: ChunkRecord[]): Promise<void> {
+    replaceTenant(appId: string, embedModel: string, chunks: ChunkRecord[]): Promise<void> {
         fs.mkdirSync(this.dataDir, { recursive: true });
 
         // Write to a temp file first so a failed write never leaves a half-written index.
         const indexPath = this.indexPath(appId);
         const tmpPath = `${indexPath}.tmp`;
-        fs.writeFileSync(tmpPath, JSON.stringify(chunks), 'utf8');
+        const file: JsonIndexFile = { embedModel, chunks };
+        fs.writeFileSync(tmpPath, JSON.stringify(file), 'utf8');
         fs.renameSync(tmpPath, indexPath);
 
         return Promise.resolve();
     }
 
-    search(appId: string, queryEmbedding: number[], topK: number): Promise<ScoredChunk[]> {
+    search(appId: string, embedModel: string, queryEmbedding: number[], topK: number): Promise<ScoredChunk[]> {
         const indexPath = this.indexPath(appId);
         if (!fs.existsSync(indexPath)) {
             return Promise.resolve([]);
         }
 
-        const chunks = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as ChunkRecord[];
+        const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as JsonIndexFile | ChunkRecord[];
+        // Files written before the model was recorded are a bare array: treat the model as unknown.
+        const indexedWith = Array.isArray(parsed) ? 'an unknown model' : parsed.embedModel;
+        if (indexedWith !== embedModel) {
+            return Promise.reject(new EmbedModelMismatchError(appId, indexedWith, embedModel));
+        }
+        const chunks = (parsed as JsonIndexFile).chunks;
 
         const scored: ScoredChunk[] = chunks.map(({ embedding, ...chunk }) => ({
             ...chunk,

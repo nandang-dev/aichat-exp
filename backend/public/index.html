@@ -196,6 +196,7 @@
                             answerEl.textContent += payload.data || '';
                         } else if (payload.type === 'done') {
                             renderSources(sources);
+                            renderMetrics(payload.metrics);
                         } else if (payload.type === 'error') {
                             answerEl.textContent = `Error: ${payload.data}`;
                             sourcesEl.innerHTML = '';
@@ -295,6 +296,7 @@
 
                 answerEl.textContent = data.answer || 'Tidak ada jawaban.';
                 renderSources(data.sources || []);
+                renderMetrics(data.metrics);
             } catch (error) {
                 answerEl.innerHTML = `<span class="error">${error.message}</span>`;
                 sourcesEl.innerHTML = '<span class="muted">Gagal memuat sumber.</span>';
@@ -333,6 +335,17 @@
                 answerEl.innerHTML = `<span class="error">${error.message}</span>`;
                 sourcesEl.innerHTML = '<span class="muted">Reindex gagal.</span>';
             }
+        }
+
+        function renderMetrics(metrics) {
+            if (!metrics) return;
+            const tokens = metrics.inputTokens == null ? 'n/a' : `${metrics.inputTokens} in / ${metrics.outputTokens} out`;
+            const line = document.createElement('div');
+            line.className = 'muted';
+            line.style.marginTop = '8px';
+            line.textContent =
+                `${metrics.chatModel} · retrieval ${metrics.retrievalMs} ms · generation ${metrics.generationMs} ms · tokens ${tokens} · ${metrics.vectorStore}`;
+            sourcesEl.appendChild(line);
         }
 
         function renderSources(sources) {

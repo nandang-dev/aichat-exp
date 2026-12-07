@@ -2,6 +2,8 @@ import * as path from 'path';
 import { Module } from '@nestjs/common';
 import { RagController } from './rag.controller';
 import { RagService } from './rag.service';
+import { createLlmClient } from './llm/create-llm-client';
+import { LLM_CLIENT } from './llm/llm-client.interface';
 import { JsonVectorStore } from './vector-store/json-vector-store';
 import { PgVectorStore } from './vector-store/pg-vector-store';
 import { VECTOR_STORE, VectorStore } from './vector-store/vector-store.interface';
@@ -30,6 +32,7 @@ function createVectorStore(): VectorStore {
   providers: [
     RagService,
     { provide: VECTOR_STORE, useFactory: createVectorStore },
+    { provide: LLM_CLIENT, useFactory: () => createLlmClient() },
   ],
 })
 export class RagModule {}

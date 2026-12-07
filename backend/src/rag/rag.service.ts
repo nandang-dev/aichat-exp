@@ -10,6 +10,8 @@ import * as path from 'path';
 import { PDFParse } from 'pdf-parse';
 import type { Response } from 'express';
 import { parseDocx, parseDoc } from "./parsers/word.parser";
+import { LLM_CLIENT } from './llm/llm-client.interface';
+import type { ChatMessage, LlmClient, TokenUsage } from './llm/llm-client.interface';
 import { VECTOR_STORE } from './vector-store/vector-store.interface';
 import type {
     ChunkRecord,
@@ -17,13 +19,16 @@ import type {
     VectorStore,
 } from './vector-store/vector-store.interface';
 
-type OllamaEmbedResponse = {
-    embeddings: number[][];
-};
-
-type ChatMessage = {
-    role: 'system' | 'user' | 'assistant';
-    content: string;
+/** Per-answer measurements returned to the client and logged, for tracking quality, cost and speed. */
+export type AnswerMetrics = {
+    chatModel: string;
+    embedModel: string;
+    vectorStore: string;
+    retrievalMs: number;
+    generationMs: number;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    topScore: number | null;
 };
 
 type DocumentInfo = {
@@ -34,17 +39,14 @@ type DocumentInfo = {
 
 @Injectable()
 export class RagService {
-    private readonly ollamaBaseUrl = (
-        process.env.OLLAMA_BASE_URL || 'http://localhost:11434'
-    ).replace(/\/+$/, '');
-    private readonly embedModel = process.env.EMBED_MODEL || 'embeddinggemma';
-    private readonly chatModel = process.env.CHAT_MODEL || 'qwen2.5:7b';
     private readonly topK = Number(process.env.RAG_TOP_K) || 3;
-    private readonly embedBatchSize = Number(process.env.EMBED_BATCH_SIZE) || 32;
 
     private readonly docsRootDir = path.resolve(process.env.DOCS_DIR || 'docs');
 
-    constructor(@Inject(VECTOR_STORE) private readonly vectorStore: VectorStore) {}
+    constructor(
+        @Inject(VECTOR_STORE) private readonly vectorStore: VectorStore,
+        @Inject(LLM_CLIENT) private readonly llm: LlmClient,
+    ) {}
 
     private ensureBaseDirs() {
         if (!fs.existsSync(this.docsRootDir)) {
@@ -126,35 +128,6 @@ export class RagService {
         }
 
         return chunks;
-    }
-
-    /** Embeds texts in batches; Ollama /api/embed accepts an array input. */
-    private async embed(texts: string[]): Promise<number[][]> {
-        const embeddings: number[][] = [];
-
-        for (let i = 0; i < texts.length; i += this.embedBatchSize) {
-            const batch = texts.slice(i, i + this.embedBatchSize);
-            const response = await fetch(`${this.ollamaBaseUrl}/api/embed`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    model: this.embedModel,
-                    input: batch,
-                }),
-            });
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                throw new InternalServerErrorException(`Embed failed: ${errorText}`);
-            }
-
-            const data = (await response.json()) as OllamaEmbedResponse;
-            embeddings.push(...data.embeddings);
-        }
-
-        return embeddings;
     }
 
     private async extractTextFromFile(filePath: string): Promise<string> {
@@ -295,13 +268,16 @@ export class RagService {
         }
 
         const startedAt = Date.now();
-        const embeddings = await this.embed(pending.map((chunk) => chunk.text));
+        const embeddings = await this.llm.embed(
+            pending.map((chunk) => chunk.text),
+            'passage',
+        );
         const chunks: ChunkRecord[] = pending.map((chunk, i) => ({
             ...chunk,
             embedding: embeddings[i],
         }));
 
-        await this.vectorStore.replaceTenant(appId, this.embedModel, chunks);
+        await this.vectorStore.replaceTenant(appId, this.llm.embedModel, chunks);
 
         console.log(
             `Indexed [${appId}] ${chunks.length} chunks from ${indexedFiles.length} files into ${this.vectorStore.kind} in ${Date.now() - startedAt} ms`,
@@ -323,8 +299,13 @@ export class RagService {
     ): Promise<ScoredChunk[]> {
         this.validateAppId(appId);
 
-        const [questionEmbedding] = await this.embed([question]);
-        const results = await this.vectorStore.search(appId, questionEmbedding, topK);
+        const [questionEmbedding] = await this.llm.embed([question], 'query');
+        const results = await this.vectorStore.search(
+            appId,
+            this.llm.embedModel,
+            questionEmbedding,
+            topK,
+        );
 
         if (results.length === 0) {
             throw new InternalServerErrorException(
@@ -364,138 +345,84 @@ export class RagService {
         ];
     }
 
-    async askModel(
-        appId: string,
-        question: string,
-        contextChunks: ScoredChunk[],
-    ) {
-        const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: this.chatModel,
-                stream: false,
-                messages: this.buildMessages(appId, question, contextChunks),
-            }),
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Chat failed: ${errorText}`);
-        }
-
-        const data = await response.json();
-
-        return {
-            appId,
-            answer: data?.message?.content || '',
-            sources: contextChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-                text: item.text,
-            })),
-        };
-    }
-
     async chat(appId: string, question: string) {
         if (!question?.trim()) {
             throw new BadRequestException('question wajib diisi');
         }
 
+        const retrievalStart = Date.now();
         const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
+        const retrievalMs = Date.now() - retrievalStart;
 
-        console.log('App:', appId);
-        console.log('Question:', question);
-        console.log(
-            'Top chunks:',
-            relevantChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-            })),
-        );
+        const generationStart = Date.now();
+        const result = await this.llm.chat(this.buildMessages(appId, question, relevantChunks));
+        const metrics = this.metrics(relevantChunks, retrievalMs, Date.now() - generationStart, result.usage);
+        this.logAnswer(appId, question, metrics);
 
-        return this.askModel(appId, question, relevantChunks);
+        return {
+            appId,
+            answer: result.text,
+            sources: toSources(relevantChunks),
+            metrics,
+        };
     }
 
+    /** Server-sent events: `sources`, then `token`s, then `done` with metrics. Errors are reported by the controller. */
     async streamChat(appId: string, question: string, res: Response) {
+        const retrievalStart = Date.now();
         const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
+        const retrievalMs = Date.now() - retrievalStart;
 
-        const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: this.chatModel,
-                stream: true,
-                messages: this.buildMessages(appId, question, relevantChunks),
-            }),
-        });
+        writeEvent(res, { type: 'sources', data: toSources(relevantChunks) });
 
-        if (!response.ok || !response.body) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Chat failed: ${errorText}`);
-        }
+        const generationStart = Date.now();
+        const usage = await this.llm.chatStream(
+            this.buildMessages(appId, question, relevantChunks),
+            (token) => writeEvent(res, { type: 'token', data: token }),
+        );
+        const metrics = this.metrics(relevantChunks, retrievalMs, Date.now() - generationStart, usage);
+        this.logAnswer(appId, question, metrics);
 
-        const sourcePayload = {
-            type: 'sources',
-            data: relevantChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-                text: item.text,
-            })),
-        };
-
-        res.write(`data: ${JSON.stringify(sourcePayload)}\n\n`);
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-
-                try {
-                    const parsed = JSON.parse(trimmed);
-                    const token = parsed?.message?.content || '';
-
-                    if (token) {
-                        res.write(
-                            `data: ${JSON.stringify({
-                                type: 'token',
-                                data: token,
-                            })}\n\n`,
-                        );
-                    }
-
-                    if (parsed?.done) {
-                        res.write(
-                            `data: ${JSON.stringify({
-                                type: 'done',
-                            })}\n\n`,
-                        );
-                    }
-                } catch (error) {
-                    console.error('Stream parse error:', error);
-                }
-            }
-        }
-
+        writeEvent(res, { type: 'done', metrics });
         res.end();
     }
+
+    private metrics(
+        chunks: ScoredChunk[],
+        retrievalMs: number,
+        generationMs: number,
+        usage: TokenUsage | null,
+    ): AnswerMetrics {
+        return {
+            chatModel: this.llm.chatModel,
+            embedModel: this.llm.embedModel,
+            vectorStore: this.vectorStore.kind,
+            retrievalMs,
+            generationMs,
+            inputTokens: usage?.inputTokens ?? null,
+            outputTokens: usage?.outputTokens ?? null,
+            topScore: chunks[0]?.score ?? null,
+        };
+    }
+
+    private logAnswer(appId: string, question: string, metrics: AnswerMetrics) {
+        console.log(
+            `[answer] app=${appId} retrieval=${metrics.retrievalMs}ms generation=${metrics.generationMs}ms ` +
+                `tokens=${metrics.inputTokens ?? '?'}/${metrics.outputTokens ?? '?'} topScore=${metrics.topScore?.toFixed(3) ?? '-'} ` +
+                `model=${metrics.chatModel} q="${question.slice(0, 80)}"`,
+        );
+    }
+}
+
+function toSources(chunks: ScoredChunk[]) {
+    return chunks.map((item) => ({
+        file: item.file,
+        chunkIndex: item.chunkIndex,
+        score: item.score,
+        text: item.text,
+    }));
+}
+
+function writeEvent(res: Response, event: Record<string, unknown>) {
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
