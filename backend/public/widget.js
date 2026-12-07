@@ -5,7 +5,7 @@
   const config = Object.assign(
     {
       apiBaseUrl: window.location.origin,
-      appId: 'inovatrack',
+      appId: 'demo',
       title: 'AI Assistant',
       welcome: 'Halo! Ada yang bisa saya bantu?',
       placeholder: 'Tulis pertanyaan...',

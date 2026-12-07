@@ -1,0 +1,19 @@
+Brewly Coffee Supply - Product FAQ
+(Fictional company, used only as demo content for this RAG assistant.)
+
+Which beans do you sell?
+We sell three single-origin beans: Gayo (Aceh), Kintamani (Bali) and Toraja (Sulawesi), plus the House Blend, which is 60% Gayo and 40% Toraja.
+Every bag is 250 g. Gayo and Toraja cost IDR 95,000 per bag, Kintamani costs IDR 110,000 and the House Blend costs IDR 85,000.
+
+How fresh is the coffee?
+We roast every Monday and Thursday and ship within 3 days of roasting. The roast date is printed on every bag.
+Beans taste best between 7 and 30 days after the roast date.
+
+Can you grind the beans for me?
+Yes. Choose a grind size at checkout: espresso, moka pot, pour-over, French press or cold brew. Whole beans are the default.
+
+Do you offer a subscription?
+Yes. The Brewly Club sends one bag every 2 or 4 weeks with a 10% discount and free standard shipping. You can pause or cancel at any time before the next roast day.
+
+What grinder do you recommend for beginners?
+The Brewly Hand Grinder (IDR 650,000) has 30 grind settings and a ceramic burr. It comes with a 1-year warranty.

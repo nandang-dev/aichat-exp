@@ -156,7 +156,7 @@
         }
 
         const savedAppId = localStorage.getItem('rag_app_id') || '';
-        const list = Array.isArray(apps) && apps.length ? apps : ['inovatrack'];
+        const list = Array.isArray(apps) && apps.length ? apps : ['demo'];
 
         appIdEl.innerHTML = '';
         list.forEach((appId) => {
@@ -175,8 +175,8 @@
       } catch (error) {
         appIdEl.innerHTML = '';
         const opt = document.createElement('option');
-        opt.value = 'inovatrack';
-        opt.textContent = 'inovatrack';
+        opt.value = 'demo';
+        opt.textContent = 'demo';
         appIdEl.appendChild(opt);
         if (appStatusEl)
           appStatusEl.textContent = `Gagal memuat daftar app dari ${baseUrl}: ${error.message}`;

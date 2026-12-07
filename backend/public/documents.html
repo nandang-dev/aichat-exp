@@ -160,7 +160,7 @@
         appIdEl.innerHTML = '';
 
         const appList = Array.isArray(apps) ? apps : [];
-        const fallback = appList.length ? appList : ['inovatrack'];
+        const fallback = appList.length ? appList : ['demo'];
 
         for (const appId of fallback) {
           const option = document.createElement('option');
@@ -171,8 +171,8 @@
       } catch (error) {
         appIdEl.innerHTML = '';
         const option = document.createElement('option');
-        option.value = 'inovatrack';
-        option.textContent = 'inovatrack';
+        option.value = 'demo';
+        option.textContent = 'demo';
         appIdEl.appendChild(option);
         setStatus(error.message, true);
       }

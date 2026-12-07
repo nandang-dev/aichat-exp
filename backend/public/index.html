@@ -220,7 +220,7 @@
                 appIdEl.innerHTML = '';
 
                 const appList = Array.isArray(apps) ? apps : [];
-                const fallback = appList.length ? appList : ['inovatrack'];
+                const fallback = appList.length ? appList : ['demo'];
 
                 let selected = savedAppId && fallback.includes(savedAppId)
                     ? savedAppId
@@ -240,7 +240,7 @@
             } catch (error) {
                 appIdEl.innerHTML = '';
                 const option = document.createElement('option');
-                option.value = savedAppId || 'inovatrack';
+                option.value = savedAppId || 'demo';
                 option.textContent = option.value;
                 option.selected = true;
                 appIdEl.appendChild(option);

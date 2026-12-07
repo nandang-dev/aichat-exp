@@ -22,6 +22,11 @@ type ScoredIndexItem = IndexItem & {
     score: number;
 };
 
+type ChatMessage = {
+    role: 'system' | 'user' | 'assistant';
+    content: string;
+};
+
 type DocumentInfo = {
     filename: string;
     size: number;
@@ -30,12 +35,15 @@ type DocumentInfo = {
 
 @Injectable()
 export class RagService {
-    private readonly ollamaBaseUrl = 'http://localhost:11434';
-    private readonly embedModel = 'embeddinggemma';
-    private readonly chatModel = 'qwen2.5:7b';
+    private readonly ollamaBaseUrl = (
+        process.env.OLLAMA_BASE_URL || 'http://localhost:11434'
+    ).replace(/\/+$/, '');
+    private readonly embedModel = process.env.EMBED_MODEL || 'embeddinggemma';
+    private readonly chatModel = process.env.CHAT_MODEL || 'qwen2.5:7b';
+    private readonly topK = Number(process.env.RAG_TOP_K) || 3;
 
-    private readonly docsRootDir = path.join(process.cwd(), 'docs');
-    private readonly dataDir = path.join(process.cwd(), 'data');
+    private readonly docsRootDir = path.resolve(process.env.DOCS_DIR || 'docs');
+    private readonly dataDir = path.resolve(process.env.DATA_DIR || 'data');
 
     private ensureBaseDirs() {
         if (!fs.existsSync(this.docsRootDir)) {
@@ -81,7 +89,7 @@ export class RagService {
         }
 
         if (!this.isAllowedFile(filename)) {
-            throw new BadRequestException('Hanya file .txt dan .pdf yang diizinkan');
+            throw new BadRequestException('Hanya file .txt, .pdf, .doc, dan .docx yang diizinkan');
         }
     }
 
@@ -362,18 +370,40 @@ export class RagService {
         return scored.slice(0, topK);
     }
 
+    private buildMessages(
+        appId: string,
+        question: string,
+        contextChunks: ScoredIndexItem[],
+    ): ChatMessage[] {
+        const contextText = contextChunks
+            .map(
+                (chunk, idx) =>
+                    `[Source ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
+            )
+            .join('\n\n');
+
+        return [
+            {
+                role: 'system',
+                content: [
+                    `You are the AI assistant for the "${appId}" knowledge base.`,
+                    'Answer ONLY from the document context provided in the user message.',
+                    'If the answer is not in the context, say you could not find that information in the documents. Never invent facts.',
+                    'Reply in the same language as the question.',
+                ].join(' '),
+            },
+            {
+                role: 'user',
+                content: `Question:\n${question}\n\nDocument context:\n${contextText}`,
+            },
+        ];
+    }
+
     async askModel(
         appId: string,
         question: string,
         contextChunks: ScoredIndexItem[],
     ) {
-        const contextText = contextChunks
-            .map(
-                (chunk, idx) =>
-                    `[Sumber ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
-            )
-            .join('\n\n');
-
         const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
             method: 'POST',
             headers: {
@@ -382,16 +412,7 @@ export class RagService {
             body: JSON.stringify({
                 model: this.chatModel,
                 stream: false,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `Kamu adalah asisten AI untuk aplikasi ${appId}. Jawab hanya berdasarkan konteks dokumen yang diberikan. Jika jawaban tidak ada di konteks, jawab: "Saya tidak menemukan informasi itu di dokumen." Jangan mengarang.`,
-                    },
-                    {
-                        role: 'user',
-                        content: `App ID: ${appId}\n\nPertanyaan user:\n${question}\n\nKonteks dokumen:\n${contextText}`,
-                    },
-                ],
+                messages: this.buildMessages(appId, question, contextChunks),
             }),
         });
 
@@ -419,7 +440,7 @@ export class RagService {
             throw new BadRequestException('question wajib diisi');
         }
 
-        const relevantChunks = await this.searchRelevantChunks(appId, question, 3);
+        const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
 
         console.log('App:', appId);
         console.log('Question:', question);
@@ -436,14 +457,7 @@ export class RagService {
     }
 
     async streamChat(appId: string, question: string, res: any) {
-        const relevantChunks = await this.searchRelevantChunks(appId, question, 3);
-
-        const contextText = relevantChunks
-            .map(
-                (chunk, idx) =>
-                    `[Sumber ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
-            )
-            .join('\n\n');
+        const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
 
         const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
             method: 'POST',
@@ -453,16 +467,7 @@ export class RagService {
             body: JSON.stringify({
                 model: this.chatModel,
                 stream: true,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `Kamu adalah asisten AI untuk aplikasi ${appId}. Jawab hanya berdasarkan konteks dokumen yang diberikan. Jika jawaban tidak ada di konteks, jawab: "Saya tidak menemukan informasi itu di dokumen." Jangan mengarang.`,
-                    },
-                    {
-                        role: 'user',
-                        content: `App ID: ${appId}\n\nPertanyaan user:\n${question}\n\nKonteks dokumen:\n${contextText}`,
-                    },
-                ],
+                messages: this.buildMessages(appId, question, relevantChunks),
             }),
         });
 

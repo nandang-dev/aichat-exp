@@ -1,2 +1,6 @@
 node_modules/
 .DS_Store
+
+# local config and generated per-tenant vector indexes
+backend/.env
+backend/data/
