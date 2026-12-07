@@ -8,13 +8,13 @@ It runs entirely on local models through [Ollama](https://ollama.com), so docume
 
 ```
                  ┌──────────────── indexing (POST /rag/reindex) ────────────────┐
-docs/<appId>/ ──▶ extract text ──▶ chunk 800 chars ──▶ embed each chunk ──▶ data/<appId>_index.json
- .txt .pdf        (pdf-parse,       150 overlap        (EMBED_MODEL)
- .doc .docx        mammoth,
+docs/<appId>/ ──▶ extract text ──▶ chunk 800 chars ──▶ embed in batches ──▶ vector store (one transaction)
+ .txt .pdf        (pdf-parse,       150 overlap        (EMBED_MODEL)        pgvector: document_chunk
+ .doc .docx        mammoth,                                                 json: data/<appId>_index.json
                    textract)
 
                  ┌──────────────── answering (POST /rag/chat, GET /rag/chat/stream) ─┐
-question ──▶ embed question ──▶ cosine similarity vs. tenant index ──▶ top-K chunks
+question ──▶ embed question ──▶ cosine search inside the tenant (HNSW) ──▶ top-K chunks
                                                                           │
          answer + sources ◀── CHAT_MODEL with a grounding system prompt ◀─┘
          (JSON, or SSE: sources first, then tokens)
@@ -25,7 +25,7 @@ question ──▶ embed question ──▶ cosine similarity vs. tenant index �
 | API | NestJS 11 (TypeScript) |
 | Embeddings | `embeddinggemma` via Ollama `/api/embed` |
 | Generation | `qwen2.5:7b` via Ollama `/api/chat` (blocking or streamed) |
-| Vector store | One JSON file per tenant, brute-force cosine similarity |
+| Vector store | Postgres + pgvector (HNSW, cosine) with plain SQL via `pg`; or one JSON file per tenant (`VECTOR_STORE=json`) |
 | Parsing | `pdf-parse` (PDF), `mammoth` (DOCX), `textract` (DOC) |
 | Front end | Static HTML: chat page, document manager, widget builder, `widget.js` |
 
@@ -33,13 +33,17 @@ question ──▶ embed question ──▶ cosine similarity vs. tenant index �
 
 - **Local models instead of a hosted API.** This keeps private documents on-premise and makes inference free. The cost is answer quality and latency, which depend on the local hardware. Models are set through env vars, so a different Ollama model can be swapped in without code changes.
 - **Grounding prompt + visible sources.** The system prompt restricts answers to the retrieved context and tells the model to say so when the answer is missing. Each source is returned with its file, chunk index and score, so a wrong answer can be traced back to retrieval or to generation.
-- **JSON file index instead of a vector database.** There is nothing to operate, and the index is easy to inspect. Search is a linear scan, which is fine for a few thousand chunks per tenant but will not scale to large corpora. pgvector is the planned replacement.
+- **pgvector behind a small `VectorStore` interface.** `RagService` only calls `replaceTenant()` and `search()`. `PgVectorStore` is the default; `JsonVectorStore` (linear scan over a file) needs no database and serves as a reference implementation in tests.
+- **Plain SQL instead of an ORM.** There are three queries, and the interesting parts (the `<=>` operator, `vector_cosine_ops`, the HNSW index) are pgvector features that ORMs mostly hide or don't support. The schema is a versioned, idempotent script in `backend/sql/`, not generated migrations.
+- **Tenant filter + approximate index.** All tenants share one HNSW index. With a `WHERE app_id = ...` filter, a plain HNSW scan can return fewer than K rows, because it filters after finding the nearest neighbours. On pgvector 0.8+ the search turns on `hnsw.iterative_scan = relaxed_order` and re-sorts the candidates in a materialized CTE. The service detects the extension version at startup.
+- **Atomic reindex.** A tenant is reindexed with `DELETE` + one `INSERT ... SELECT unnest(...)` in a single transaction, so a failed reindex keeps the old index. Chunks are embedded in batches (`EMBED_BATCH_SIZE`) instead of one HTTP call per chunk.
+- **Fail fast on dimension mismatch.** The `vector(768)` column size is read from the catalog at startup, and every embedding is checked against it, so switching `EMBED_MODEL` to a model with another size produces a clear error instead of a failed insert halfway through.
 - **Fixed-size character chunks (800 / 150 overlap).** Simple and predictable. Splitting on headings or sentences would preserve meaning better and is a known improvement.
 - **Streaming over SSE.** The client receives the sources event first and then the tokens, so the UI can show citations before the answer finishes.
 
 ## Running locally
 
-Requirements: Node.js 20.12+ and Ollama. `qwen2.5:7b` needs about 5 GB of RAM.
+Requirements: Node.js 20.12+, Ollama, and PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension (0.8+ recommended). `qwen2.5:7b` needs about 5 GB of RAM. To try it without Postgres, set `VECTOR_STORE=json`.
 
 ```bash
 # 1. Models
@@ -51,10 +55,13 @@ ollama pull qwen2.5:7b
 npm install
 cd backend && npm install
 
-# 3. Config (optional; defaults work with a local Ollama)
+# 3. Config: set DATABASE_URL (or VECTOR_STORE=json)
 cp .env.example .env
 
-# 4. Run
+# 4. Schema: creates the database if missing, then extension, table and indexes (idempotent)
+npm run db:setup
+
+# 5. Run
 npm run start:dev
 ```
 
@@ -85,8 +92,36 @@ All settings are optional. See `backend/.env.example`.
 | `EMBED_MODEL` | `embeddinggemma` | Embedding model |
 | `CHAT_MODEL` | `qwen2.5:7b` | Answer model |
 | `RAG_TOP_K` | `3` | Chunks retrieved per question |
+| `EMBED_BATCH_SIZE` | `32` | Texts per `/api/embed` call while indexing |
+| `VECTOR_STORE` | `json` | `pgvector` or `json` (`.env.example` uses `pgvector`) |
+| `DATABASE_URL` | – | Postgres connection string, required for `pgvector` |
 | `DOCS_DIR` | `docs` | Root of per-tenant document folders |
-| `DATA_DIR` | `data` | Where per-tenant indexes are written |
+| `DATA_DIR` | `data` | Where the `json` store writes per-tenant indexes |
+
+## Database
+
+`backend/sql/001_document_chunk.sql` creates:
+
+| Object | Purpose |
+|---|---|
+| `vector` extension | pgvector |
+| `document_chunk` | one row per chunk: `app_id`, `file_name`, `chunk_index`, `content`, `embed_model`, `embedding vector(768)` |
+| `ix_document_chunk_app_id` | tenant filter and reindex delete |
+| `ix_document_chunk_embedding_hnsw` | HNSW index with `vector_cosine_ops` |
+
+Retrieval query (`backend/src/rag/vector-store/pg-vector-store.ts`):
+
+```sql
+WITH candidate AS MATERIALIZED (
+    SELECT app_id, file_name, chunk_index, content,
+           embedding <=> $2::vector AS distance      -- cosine distance
+      FROM document_chunk
+     WHERE app_id = $1
+     ORDER BY distance
+     LIMIT $3
+)
+SELECT * FROM candidate ORDER BY distance;            -- score = 1 - distance
+```
 
 ## API
 
@@ -115,4 +150,5 @@ All settings are optional. See `backend/.env.example`.
 - No authentication: any caller can read or change any tenant. This has to be added before a public deployment.
 - No automated accuracy evaluation yet. Planned: a question set with expected sources, plus retrieval hit-rate and groundedness scores.
 - No latency or token metrics per request.
-- Planned: pluggable providers (Ollama, Anthropic, OpenAI) and pgvector as the vector store.
+- Fixed-size chunking; heading- or sentence-aware splitting would keep more meaning per chunk.
+- Planned: pluggable LLM providers (Ollama, Anthropic, OpenAI) and hybrid search (full-text + vector).

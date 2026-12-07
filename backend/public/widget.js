@@ -254,8 +254,9 @@
           if (payload.type === 'token') {
             botMsg.textContent += payload.data || '';
             scrollToBottom();
-          } else if (payload.type === 'done') {
-            // done
+          } else if (payload.type === 'error') {
+            botMsg.textContent = `Error: ${payload.data}`;
+            scrollToBottom();
           }
         }
       }

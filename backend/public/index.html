@@ -196,6 +196,9 @@
                             answerEl.textContent += payload.data || '';
                         } else if (payload.type === 'done') {
                             renderSources(sources);
+                        } else if (payload.type === 'error') {
+                            answerEl.textContent = `Error: ${payload.data}`;
+                            sourcesEl.innerHTML = '';
                         }
                     } catch (e) {
                         // ignore malformed chunks

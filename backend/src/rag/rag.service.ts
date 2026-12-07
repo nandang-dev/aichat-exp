@@ -1,5 +1,6 @@
 import {
     BadRequestException,
+    Inject,
     Injectable,
     InternalServerErrorException,
     NotFoundException,
@@ -7,19 +8,17 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { PDFParse } from 'pdf-parse';
+import type { Response } from 'express';
 import { parseDocx, parseDoc } from "./parsers/word.parser";
+import { VECTOR_STORE } from './vector-store/vector-store.interface';
+import type {
+    ChunkRecord,
+    ScoredChunk,
+    VectorStore,
+} from './vector-store/vector-store.interface';
 
-type IndexItem = {
-    id: string;
-    appId: string;
-    file: string;
-    chunkIndex: number;
-    text: string;
-    embedding: number[];
-};
-
-type ScoredIndexItem = IndexItem & {
-    score: number;
+type OllamaEmbedResponse = {
+    embeddings: number[][];
 };
 
 type ChatMessage = {
@@ -41,17 +40,15 @@ export class RagService {
     private readonly embedModel = process.env.EMBED_MODEL || 'embeddinggemma';
     private readonly chatModel = process.env.CHAT_MODEL || 'qwen2.5:7b';
     private readonly topK = Number(process.env.RAG_TOP_K) || 3;
+    private readonly embedBatchSize = Number(process.env.EMBED_BATCH_SIZE) || 32;
 
     private readonly docsRootDir = path.resolve(process.env.DOCS_DIR || 'docs');
-    private readonly dataDir = path.resolve(process.env.DATA_DIR || 'data');
+
+    constructor(@Inject(VECTOR_STORE) private readonly vectorStore: VectorStore) {}
 
     private ensureBaseDirs() {
         if (!fs.existsSync(this.docsRootDir)) {
             fs.mkdirSync(this.docsRootDir, { recursive: true });
-        }
-
-        if (!fs.existsSync(this.dataDir)) {
-            fs.mkdirSync(this.dataDir, { recursive: true });
         }
     }
 
@@ -98,11 +95,6 @@ export class RagService {
         return path.join(this.docsRootDir, appId);
     }
 
-    private getIndexPath(appId: string) {
-        this.validateAppId(appId);
-        return path.join(this.dataDir, `${appId}_index.json`);
-    }
-
     private ensureAppDocsDir(appId: string) {
         const appDocsDir = this.getAppDocsDir(appId);
 
@@ -136,53 +128,33 @@ export class RagService {
         return chunks;
     }
 
-    private async ollamaEmbed(text: string): Promise<number[]> {
-        const response = await fetch(`${this.ollamaBaseUrl}/api/embed`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: this.embedModel,
-                input: text,
-            }),
-        });
+    /** Embeds texts in batches; Ollama /api/embed accepts an array input. */
+    private async embed(texts: string[]): Promise<number[][]> {
+        const embeddings: number[][] = [];
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Embed failed: ${errorText}`);
+        for (let i = 0; i < texts.length; i += this.embedBatchSize) {
+            const batch = texts.slice(i, i + this.embedBatchSize);
+            const response = await fetch(`${this.ollamaBaseUrl}/api/embed`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    model: this.embedModel,
+                    input: batch,
+                }),
+            });
+
+            if (!response.ok) {
+                const errorText = await response.text();
+                throw new InternalServerErrorException(`Embed failed: ${errorText}`);
+            }
+
+            const data = (await response.json()) as OllamaEmbedResponse;
+            embeddings.push(...data.embeddings);
         }
 
-        const data = await response.json();
-        return data.embeddings[0];
-    }
-
-    private loadIndex(appId: string): IndexItem[] {
-        const indexPath = this.getIndexPath(appId);
-
-        if (!fs.existsSync(indexPath)) {
-            return [];
-        }
-
-        return JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-    }
-
-    private cosineSimilarity(a: number[], b: number[]): number {
-        let dot = 0;
-        let normA = 0;
-        let normB = 0;
-
-        for (let i = 0; i < a.length; i++) {
-            dot += a[i] * b[i];
-            normA += a[i] * a[i];
-            normB += b[i] * b[i];
-        }
-
-        if (normA === 0 || normB === 0) {
-            return 0;
-        }
-
-        return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+        return embeddings;
     }
 
     private async extractTextFromFile(filePath: string): Promise<string> {
@@ -304,7 +276,8 @@ export class RagService {
             );
         }
 
-        const index: IndexItem[] = [];
+        const pending: Omit<ChunkRecord, 'embedding'>[] = [];
+        const indexedFiles: string[] = [];
 
         for (const file of files) {
             const fullPath = path.join(appDocsDir, file);
@@ -315,33 +288,31 @@ export class RagService {
                 continue;
             }
 
-            const chunks = this.chunkText(extractedText);
-
-            for (let i = 0; i < chunks.length; i++) {
-                const chunk = chunks[i];
-                const embedding = await this.ollamaEmbed(chunk);
-
-                index.push({
-                    id: `${appId}-${file}-${i}`,
-                    appId,
-                    file,
-                    chunkIndex: i,
-                    text: chunk,
-                    embedding,
-                });
-
-                console.log(`Indexed [${appId}]: ${file} chunk ${i + 1}/${chunks.length}`);
-            }
+            this.chunkText(extractedText).forEach((text, chunkIndex) =>
+                pending.push({ appId, file, chunkIndex, text }),
+            );
+            indexedFiles.push(file);
         }
 
-        const indexPath = this.getIndexPath(appId);
-        fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), 'utf8');
+        const startedAt = Date.now();
+        const embeddings = await this.embed(pending.map((chunk) => chunk.text));
+        const chunks: ChunkRecord[] = pending.map((chunk, i) => ({
+            ...chunk,
+            embedding: embeddings[i],
+        }));
+
+        await this.vectorStore.replaceTenant(appId, this.embedModel, chunks);
+
+        console.log(
+            `Indexed [${appId}] ${chunks.length} chunks from ${indexedFiles.length} files into ${this.vectorStore.kind} in ${Date.now() - startedAt} ms`,
+        );
 
         return {
             message: 'Index berhasil dibuat',
             appId,
-            totalChunks: index.length,
-            files,
+            vectorStore: this.vectorStore.kind,
+            totalChunks: chunks.length,
+            files: indexedFiles,
         };
     }
 
@@ -349,31 +320,25 @@ export class RagService {
         appId: string,
         question: string,
         topK = 3,
-    ): Promise<ScoredIndexItem[]> {
-        const index = this.loadIndex(appId);
+    ): Promise<ScoredChunk[]> {
+        this.validateAppId(appId);
 
-        if (index.length === 0) {
+        const [questionEmbedding] = await this.embed([question]);
+        const results = await this.vectorStore.search(appId, questionEmbedding, topK);
+
+        if (results.length === 0) {
             throw new InternalServerErrorException(
                 `Index kosong untuk ${appId}. Jalankan /rag/reindex dulu`,
             );
         }
 
-        const questionEmbedding = await this.ollamaEmbed(question);
-
-        const scored: ScoredIndexItem[] = index.map((item) => ({
-            ...item,
-            score: this.cosineSimilarity(questionEmbedding, item.embedding),
-        }));
-
-        scored.sort((a, b) => b.score - a.score);
-
-        return scored.slice(0, topK);
+        return results;
     }
 
     private buildMessages(
         appId: string,
         question: string,
-        contextChunks: ScoredIndexItem[],
+        contextChunks: ScoredChunk[],
     ): ChatMessage[] {
         const contextText = contextChunks
             .map(
@@ -402,7 +367,7 @@ export class RagService {
     async askModel(
         appId: string,
         question: string,
-        contextChunks: ScoredIndexItem[],
+        contextChunks: ScoredChunk[],
     ) {
         const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
             method: 'POST',
@@ -456,7 +421,7 @@ export class RagService {
         return this.askModel(appId, question, relevantChunks);
     }
 
-    async streamChat(appId: string, question: string, res: any) {
+    async streamChat(appId: string, question: string, res: Response) {
         const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
 
         const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
