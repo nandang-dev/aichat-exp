@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -114,8 +114,8 @@
 <body>
   <div class="card">
     <h1>Manage Knowledge Documents</h1>
-    <p class="muted">Kelola dokumen knowledge per aplikasi</p>
-    <a href="/">← Kembali ke Chat</a>
+    <p class="muted">Manage the knowledge documents of each app (tenant)</p>
+    <a href="/">← Back to chat</a>
   </div>
 
   <div class="card">
@@ -129,7 +129,7 @@
         <button class="btn-secondary" onclick="reindexDocs()">Reindex</button>
       </div>
     </div>
-    <div id="status" class="muted" style="margin-top:10px;">Belum ada aksi.</div>
+    <div id="status" class="muted" style="margin-top:10px;">No action yet.</div>
   </div>
 
   <div class="card">
@@ -140,7 +140,7 @@
 
   <div class="card">
     <h3>Documents</h3>
-    <div id="documentsTable" class="muted">Belum memuat dokumen.</div>
+    <div id="documentsTable" class="muted">Documents not loaded yet.</div>
   </div>
 
   <script>
@@ -154,7 +154,7 @@
         const apps = await res.json();
 
         if (!res.ok) {
-          throw new Error(apps.message || 'Gagal memuat daftar app');
+          throw new Error(apps.message || 'Failed to load the app list');
         }
 
         appIdEl.innerHTML = '';
@@ -182,22 +182,22 @@
       const appId = (appIdEl.value || '').trim();
 
       if (!appId) {
-        setStatus('appId wajib diisi.', true);
+        setStatus('appId is required.', true);
         return;
       }
 
-      setStatus('Memuat dokumen...', false);
+      setStatus('Loading documents...', false);
 
       try {
         const res = await fetch(`/rag/documents?appId=${encodeURIComponent(appId)}`);
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.message || 'Gagal memuat dokumen');
+          throw new Error(data.message || 'Failed to load documents');
         }
 
         renderDocuments(data);
-        setStatus(`Berhasil memuat ${data.length} dokumen untuk ${appId}.`, false, true);
+        setStatus(`Loaded ${data.length} document(s) for ${appId}.`, false, true);
       } catch (error) {
         setStatus(error.message, true);
       }
@@ -209,12 +209,12 @@
       const file = fileInput.files[0];
 
       if (!appId) {
-        setStatus('appId wajib diisi.', true);
+        setStatus('appId is required.', true);
         return;
       }
 
       if (!file) {
-        setStatus('Pilih file .txt atau .pdf terlebih dahulu.', true);
+        setStatus('Choose a .txt, .pdf, .doc or .docx file first.', true);
         return;
       }
 
@@ -222,7 +222,7 @@
       formData.append('appId', appId);
       formData.append('file', file);
 
-      setStatus('Mengupload dokumen...', false);
+      setStatus('Uploading document...', false);
 
       try {
         const res = await fetch('/rag/upload', {
@@ -233,10 +233,10 @@
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.message || 'Upload gagal');
+          throw new Error(data.message || 'Upload failed');
         }
 
-        setStatus(`Upload berhasil: ${data.filename}`, false, true);
+        setStatus(`Uploaded: ${data.filename}. Reindex to make it searchable.`, false, true);
         fileInput.value = '';
         await loadDocuments();
       } catch (error) {
@@ -247,7 +247,7 @@
     async function deleteDocument(filename) {
       const appId = appIdEl.value.trim();
 
-      if (!confirm(`Hapus file ${filename}?`)) {
+      if (!confirm(`Delete ${filename}?`)) {
         return;
       }
 
@@ -259,10 +259,10 @@
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.message || 'Delete gagal');
+          throw new Error(data.message || 'Delete failed');
         }
 
-        setStatus(`File berhasil dihapus: ${filename}`, false, true);
+        setStatus(`Deleted: ${filename}. Reindex to update the index.`, false, true);
         await loadDocuments();
       } catch (error) {
         setStatus(error.message, true);
@@ -293,10 +293,10 @@
           const data = await res.json();
 
           if (!res.ok) {
-            throw new Error(data.message || 'Replace gagal');
+            throw new Error(data.message || 'Replace failed');
           }
 
-          setStatus(`File berhasil diganti: ${filename}`, false, true);
+          setStatus(`Replaced: ${filename}. Reindex to update the index.`, false, true);
           await loadDocuments();
         } catch (error) {
           setStatus(error.message, true);
@@ -310,11 +310,11 @@
       const appId = appIdEl.value.trim();
 
       if (!appId) {
-        setStatus('appId wajib diisi.', true);
+        setStatus('appId is required.', true);
         return;
       }
 
-      setStatus('Sedang reindex...', false);
+      setStatus('Reindexing...', false);
 
       try {
         const res = await fetch('/rag/reindex', {
@@ -328,10 +328,10 @@
         const data = await res.json();
 
         if (!res.ok) {
-          throw new Error(data.message || 'Reindex gagal');
+          throw new Error(data.message || 'Reindex failed');
         }
 
-        setStatus(`Reindex berhasil untuk ${data.appId}. Total chunks: ${data.totalChunks}`, false, true);
+        setStatus(`Reindexed ${data.appId}: ${data.totalChunks} chunks (${data.vectorStore}).`, false, true);
       } catch (error) {
         setStatus(error.message, true);
       }
@@ -339,7 +339,7 @@
 
     function renderDocuments(documents) {
       if (!documents.length) {
-        documentsTableEl.innerHTML = '<div class="muted">Belum ada dokumen.</div>';
+        documentsTableEl.innerHTML = '<div class="muted">No documents yet.</div>';
         return;
       }
 

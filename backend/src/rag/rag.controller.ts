@@ -35,7 +35,7 @@ export class RagController {
   @Get('documents')
   listDocuments(@Query('appId') appId: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.listDocuments(appId);
@@ -49,11 +49,11 @@ export class RagController {
     @Body('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!file) {
-      throw new BadRequestException('file wajib diisi');
+      throw new BadRequestException('file is required');
     }
 
     return this.ragService.saveDocument(appId, file.originalname, file.buffer);
@@ -68,11 +68,11 @@ export class RagController {
     @Body('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!file) {
-      throw new BadRequestException('file wajib diisi');
+      throw new BadRequestException('file is required');
     }
 
     return this.ragService.replaceDocument(appId, filename, file.buffer);
@@ -84,7 +84,7 @@ export class RagController {
     @Query('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.deleteDocument(appId, filename);
@@ -93,7 +93,7 @@ export class RagController {
   @Post('reindex')
   reindex(@Body('appId') appId: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.buildIndex(appId);
@@ -102,7 +102,7 @@ export class RagController {
   @Post('chat')
   chat(@Body('appId') appId: string, @Body('question') question: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.chat(appId, question);
@@ -115,11 +115,11 @@ export class RagController {
     @Res() res: Response,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!question?.trim()) {
-      throw new BadRequestException('question wajib diisi');
+      throw new BadRequestException('question is required');
     }
 
     res.setHeader('Content-Type', 'text/event-stream');

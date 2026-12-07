@@ -68,7 +68,7 @@ export class RagService {
     private validateAppId(appId: string) {
         if (!appId || !/^[a-zA-Z0-9-_]+$/.test(appId)) {
             throw new BadRequestException(
-                'appId wajib diisi dan hanya boleh berisi huruf, angka, dash, underscore',
+                'appId is required and may only contain letters, digits, dash and underscore',
             );
         }
     }
@@ -84,11 +84,11 @@ export class RagService {
 
     private validateFilename(filename: string) {
         if (!filename || filename.includes('/') || filename.includes('\\')) {
-            throw new BadRequestException('Filename tidak valid');
+            throw new BadRequestException('Invalid filename');
         }
 
         if (!this.isAllowedFile(filename)) {
-            throw new BadRequestException('Hanya file .txt, .pdf, .doc, dan .docx yang diizinkan');
+            throw new BadRequestException('Only .txt, .pdf, .doc and .docx files are allowed');
         }
     }
 
@@ -156,7 +156,7 @@ export class RagService {
             return await parseDoc(filePath);
         }
 
-        throw new BadRequestException('Format file tidak didukung');
+        throw new BadRequestException('Unsupported file format');
     }
 
     listDocuments(appId: string): DocumentInfo[] {
@@ -203,7 +203,7 @@ export class RagService {
         const filePath = path.join(appDocsDir, filename);
 
         if (!fs.existsSync(filePath)) {
-            throw new NotFoundException('File tidak ditemukan');
+            throw new NotFoundException('File not found');
         }
 
         fs.writeFileSync(filePath, buffer);
@@ -223,7 +223,7 @@ export class RagService {
         const filePath = path.join(appDocsDir, filename);
 
         if (!fs.existsSync(filePath)) {
-            throw new NotFoundException('File tidak ditemukan');
+            throw new NotFoundException('File not found');
         }
 
         fs.unlinkSync(filePath);
@@ -245,7 +245,7 @@ export class RagService {
 
         if (files.length === 0) {
             throw new InternalServerErrorException(
-                `Tidak ada file .txt atau .pdf di folder docs/${appId}`,
+                `No .txt, .pdf, .doc or .docx files in docs/${appId}`,
             );
         }
 
@@ -257,7 +257,7 @@ export class RagService {
             const extractedText = await this.extractTextFromFile(fullPath);
 
             if (!extractedText.trim()) {
-                console.warn(`Skip file kosong / tidak terbaca: ${file}`);
+                console.warn(`Skipping empty or unreadable file: ${file}`);
                 continue;
             }
 
@@ -284,7 +284,7 @@ export class RagService {
         );
 
         return {
-            message: 'Index berhasil dibuat',
+            message: 'Index built',
             appId,
             vectorStore: this.vectorStore.kind,
             totalChunks: chunks.length,
@@ -309,7 +309,7 @@ export class RagService {
 
         if (results.length === 0) {
             throw new InternalServerErrorException(
-                `Index kosong untuk ${appId}. Jalankan /rag/reindex dulu`,
+                `The index for ${appId} is empty. Run POST /rag/reindex first.`,
             );
         }
 
@@ -347,7 +347,7 @@ export class RagService {
 
     async chat(appId: string, question: string) {
         if (!question?.trim()) {
-            throw new BadRequestException('question wajib diisi');
+            throw new BadRequestException('question is required');
         }
 
         const retrievalStart = Date.now();

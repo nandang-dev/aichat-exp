@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RAG Mini Chat</title>
+    <title>RAG Assistant</title>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -116,18 +116,18 @@
 
 <body>
     <div class="card">
-        <h1>RAG Mini Chat</h1>
-        <p class="muted">NestJS + Ollama + app_id knowledge isolation</p>
+        <h1>RAG Assistant</h1>
+        <p class="muted">NestJS · OpenAI-compatible LLM · pgvector · per-tenant knowledge isolation</p>
     </div>
 
     <div class="card">
         <label><strong>App ID</strong></label>
         <select id="appId"></select>
 
-        <label style="display:block; margin-top:12px;"><strong>Pertanyaan</strong></label>
-        <textarea id="question" placeholder="Contoh: Apa visi Inovatrack?"></textarea>
+        <label style="display:block; margin-top:12px;"><strong>Question</strong></label>
+        <textarea id="question" placeholder="e.g. Can I return opened coffee beans?"></textarea>
 
-        <button class="btn-primary" onclick="askQuestion()">Kirim</button>
+        <button class="btn-primary" onclick="askQuestion()">Send</button>
         <button class="btn-secondary" onclick="reindexDocs()">Reindex</button>
         <label class="muted" style="margin-left:8px; user-select:none;">
             <input id="streamMode" type="checkbox" checked
@@ -139,13 +139,13 @@
     </div>
 
     <div class="card">
-        <h3>Jawaban</h3>
-        <div id="answer" class="muted">Belum ada jawaban.</div>
+        <h3>Answer</h3>
+        <div id="answer" class="muted">No answer yet.</div>
     </div>
 
     <div class="card">
-        <h3>Sumber Dokumen</h3>
-        <div id="sources" class="muted">Belum ada sumber.</div>
+        <h3>Sources</h3>
+        <div id="sources" class="muted">No sources yet.</div>
     </div>
 
     <script>
@@ -156,15 +156,15 @@
         const streamModeEl = document.getElementById('streamMode');
 
         async function askQuestionStream(appId, question) {
-            answerEl.innerHTML = '<span class="loading">Sedang memproses (stream)...</span>';
-            sourcesEl.innerHTML = '<span class="muted">Menunggu sumber...</span>';
+            answerEl.innerHTML = '<span class="loading">Thinking (streaming)...</span>';
+            sourcesEl.innerHTML = '<span class="muted">Waiting for sources...</span>';
 
             const url = `/rag/chat/stream?appId=${encodeURIComponent(appId)}&question=${encodeURIComponent(question)}`;
             const res = await fetch(url);
 
             if (!res.ok || !res.body) {
                 const data = await res.json().catch(() => ({}));
-                throw new Error(data.message || data.error || 'Stream gagal');
+                throw new Error(data.message || data.error || 'Stream failed');
             }
 
             answerEl.textContent = '';
@@ -191,7 +191,7 @@
                         const payload = JSON.parse(line.slice('data: '.length));
                         if (payload.type === 'sources') {
                             sources = payload.data || [];
-                            sourcesEl.innerHTML = '<span class="muted">Menerima sumber...</span>';
+                            sourcesEl.innerHTML = '<span class="muted">Receiving sources...</span>';
                         } else if (payload.type === 'token') {
                             answerEl.textContent += payload.data || '';
                         } else if (payload.type === 'done') {
@@ -218,7 +218,7 @@
                 const apps = await res.json();
 
                 if (!res.ok) {
-                    throw new Error(apps.message || 'Gagal memuat daftar app');
+                    throw new Error(apps.message || 'Failed to load the app list');
                 }
 
                 appIdEl.innerHTML = '';
@@ -262,17 +262,17 @@
             const appId = (appIdEl.value || '').trim();
 
             if (!appId) {
-                answerEl.innerHTML = '<span class="error">appId wajib diisi.</span>';
+                answerEl.innerHTML = '<span class="error">appId is required.</span>';
                 return;
             }
 
             if (!question) {
-                answerEl.innerHTML = '<span class="error">Pertanyaan wajib diisi.</span>';
+                answerEl.innerHTML = '<span class="error">Question is required.</span>';
                 return;
             }
 
-            answerEl.innerHTML = '<span class="loading">Sedang memproses...</span>';
-            sourcesEl.innerHTML = '<span class="muted">Mencari sumber...</span>';
+            answerEl.innerHTML = '<span class="loading">Thinking...</span>';
+            sourcesEl.innerHTML = '<span class="muted">Searching sources...</span>';
 
             try {
                 if (streamModeEl?.checked) {
@@ -291,15 +291,15 @@
                 const data = await response.json();
 
                 if (!response.ok) {
-                    throw new Error(data.message || data.error || 'Terjadi kesalahan');
+                    throw new Error(data.message || data.error || 'Something went wrong');
                 }
 
-                answerEl.textContent = data.answer || 'Tidak ada jawaban.';
+                answerEl.textContent = data.answer || 'No answer.';
                 renderSources(data.sources || []);
                 renderMetrics(data.metrics);
             } catch (error) {
                 answerEl.innerHTML = `<span class="error">${error.message}</span>`;
-                sourcesEl.innerHTML = '<span class="muted">Gagal memuat sumber.</span>';
+                sourcesEl.innerHTML = '<span class="muted">Failed to load sources.</span>';
             }
         }
 
@@ -307,12 +307,12 @@
             const appId = (appIdEl.value || '').trim();
 
             if (!appId) {
-                answerEl.innerHTML = '<span class="error">appId wajib diisi.</span>';
+                answerEl.innerHTML = '<span class="error">appId is required.</span>';
                 return;
             }
 
-            answerEl.innerHTML = '<span class="loading">Sedang reindex dokumen...</span>';
-            sourcesEl.innerHTML = '<span class="muted">Menunggu hasil reindex...</span>';
+            answerEl.innerHTML = '<span class="loading">Reindexing documents...</span>';
+            sourcesEl.innerHTML = '<span class="muted">Waiting for the reindex result...</span>';
 
             try {
                 const response = await fetch('/rag/reindex', {
@@ -326,14 +326,14 @@
                 const data = await response.json();
 
                 if (!response.ok) {
-                    throw new Error(data.message || data.error || 'Reindex gagal');
+                    throw new Error(data.message || data.error || 'Reindex failed');
                 }
 
-                answerEl.textContent = `Reindex berhasil untuk ${data.appId}. Total chunks: ${data.totalChunks}`;
+                answerEl.textContent = `Reindexed ${data.appId}: ${data.totalChunks} chunks (${data.vectorStore}).`;
                 sourcesEl.innerHTML = `<span class="muted">Files: ${(data.files || []).join(', ')}</span>`;
             } catch (error) {
                 answerEl.innerHTML = `<span class="error">${error.message}</span>`;
-                sourcesEl.innerHTML = '<span class="muted">Reindex gagal.</span>';
+                sourcesEl.innerHTML = '<span class="muted">Reindex failed.</span>';
             }
         }
 
@@ -350,7 +350,7 @@
 
         function renderSources(sources) {
             if (!sources.length) {
-                sourcesEl.innerHTML = '<span class="muted">Tidak ada sumber.</span>';
+                sourcesEl.innerHTML = '<span class="muted">No sources.</span>';
                 return;
             }
 

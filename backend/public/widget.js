@@ -7,8 +7,8 @@
       apiBaseUrl: window.location.origin,
       appId: 'demo',
       title: 'AI Assistant',
-      welcome: 'Halo! Ada yang bisa saya bantu?',
-      placeholder: 'Tulis pertanyaan...',
+      welcome: 'Hi! How can I help you?',
+      placeholder: 'Ask a question...',
       primaryColor: '#111827',
       position: 'bottom-right',
       stream: true,
@@ -153,7 +153,7 @@
       <div class="aiw-messages"></div>
       <div class="aiw-input-wrap">
         <textarea class="aiw-input" placeholder="${escapeHtml(config.placeholder)}"></textarea>
-        <button class="aiw-send" type="button">Kirim</button>
+        <button class="aiw-send" type="button">Send</button>
       </div>
     </div>
   `;
@@ -203,7 +203,7 @@
   }
 
   async function sendNormal(question) {
-    const botMsg = addBotMessage('Sedang memproses...');
+    const botMsg = addBotMessage('Thinking...');
     try {
       const res = await fetch(`${config.apiBaseUrl}/rag/chat`, {
         method: 'POST',
@@ -212,7 +212,7 @@
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || 'Request gagal');
+      if (!res.ok) throw new Error(data.message || data.error || 'Request failed');
 
       botMsg.textContent = data.answer || '';
     } catch (e) {
@@ -230,7 +230,7 @@
 
       if (!res.ok || !res.body) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || data.error || 'Stream gagal');
+        throw new Error(data.message || data.error || 'Stream failed');
       }
 
       const reader = res.body.getReader();
