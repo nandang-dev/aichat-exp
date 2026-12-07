@@ -1,0 +1,17 @@
+Brewly Coffee Supply - Shipping and Returns Policy
+(Fictional company, used only as demo content for this RAG assistant.)
+
+Shipping
+Orders placed before 2:00 PM (UTC+7) on a business day ship the same day. Orders placed later ship the next business day.
+Standard shipping takes 2-4 business days within Java and 4-7 business days outside Java.
+Express shipping takes 1-2 business days and costs a flat fee of IDR 45,000.
+Standard shipping is free for orders of IDR 500,000 or more; below that it costs IDR 20,000.
+We do not ship to PO boxes or outside Indonesia.
+
+Returns
+Unopened products can be returned within 14 days of delivery for a full refund.
+Opened coffee beans cannot be returned unless they arrived damaged or stale (roast date older than 60 days).
+Equipment (grinders, kettles, brewers) can be returned within 30 days if it is in its original packaging.
+To start a return, email returns@brewly.example with your order number and a photo of the item.
+Refunds are sent to the original payment method within 5 business days after we receive the item.
+Return shipping is paid by the customer, except for damaged or wrong items, which we cover.

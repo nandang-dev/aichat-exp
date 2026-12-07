@@ -1,5 +1,6 @@
 import {
     BadRequestException,
+    Inject,
     Injectable,
     InternalServerErrorException,
     NotFoundException,
@@ -7,19 +8,27 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { PDFParse } from 'pdf-parse';
+import type { Response } from 'express';
 import { parseDocx, parseDoc } from "./parsers/word.parser";
+import { LLM_CLIENT } from './llm/llm-client.interface';
+import type { ChatMessage, LlmClient, TokenUsage } from './llm/llm-client.interface';
+import { VECTOR_STORE } from './vector-store/vector-store.interface';
+import type {
+    ChunkRecord,
+    ScoredChunk,
+    VectorStore,
+} from './vector-store/vector-store.interface';
 
-type IndexItem = {
-    id: string;
-    appId: string;
-    file: string;
-    chunkIndex: number;
-    text: string;
-    embedding: number[];
-};
-
-type ScoredIndexItem = IndexItem & {
-    score: number;
+/** Per-answer measurements returned to the client and logged, for tracking quality, cost and speed. */
+export type AnswerMetrics = {
+    chatModel: string;
+    embedModel: string;
+    vectorStore: string;
+    retrievalMs: number;
+    generationMs: number;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    topScore: number | null;
 };
 
 type DocumentInfo = {
@@ -30,20 +39,18 @@ type DocumentInfo = {
 
 @Injectable()
 export class RagService {
-    private readonly ollamaBaseUrl = 'http://localhost:11434';
-    private readonly embedModel = 'embeddinggemma';
-    private readonly chatModel = 'qwen2.5:7b';
+    private readonly topK = Number(process.env.RAG_TOP_K) || 3;
 
-    private readonly docsRootDir = path.join(process.cwd(), 'docs');
-    private readonly dataDir = path.join(process.cwd(), 'data');
+    private readonly docsRootDir = path.resolve(process.env.DOCS_DIR || 'docs');
+
+    constructor(
+        @Inject(VECTOR_STORE) private readonly vectorStore: VectorStore,
+        @Inject(LLM_CLIENT) private readonly llm: LlmClient,
+    ) {}
 
     private ensureBaseDirs() {
         if (!fs.existsSync(this.docsRootDir)) {
             fs.mkdirSync(this.docsRootDir, { recursive: true });
-        }
-
-        if (!fs.existsSync(this.dataDir)) {
-            fs.mkdirSync(this.dataDir, { recursive: true });
         }
     }
 
@@ -61,7 +68,7 @@ export class RagService {
     private validateAppId(appId: string) {
         if (!appId || !/^[a-zA-Z0-9-_]+$/.test(appId)) {
             throw new BadRequestException(
-                'appId wajib diisi dan hanya boleh berisi huruf, angka, dash, underscore',
+                'appId is required and may only contain letters, digits, dash and underscore',
             );
         }
     }
@@ -77,22 +84,17 @@ export class RagService {
 
     private validateFilename(filename: string) {
         if (!filename || filename.includes('/') || filename.includes('\\')) {
-            throw new BadRequestException('Filename tidak valid');
+            throw new BadRequestException('Invalid filename');
         }
 
         if (!this.isAllowedFile(filename)) {
-            throw new BadRequestException('Hanya file .txt dan .pdf yang diizinkan');
+            throw new BadRequestException('Only .txt, .pdf, .doc and .docx files are allowed');
         }
     }
 
     private getAppDocsDir(appId: string) {
         this.validateAppId(appId);
         return path.join(this.docsRootDir, appId);
-    }
-
-    private getIndexPath(appId: string) {
-        this.validateAppId(appId);
-        return path.join(this.dataDir, `${appId}_index.json`);
     }
 
     private ensureAppDocsDir(appId: string) {
@@ -128,55 +130,6 @@ export class RagService {
         return chunks;
     }
 
-    private async ollamaEmbed(text: string): Promise<number[]> {
-        const response = await fetch(`${this.ollamaBaseUrl}/api/embed`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: this.embedModel,
-                input: text,
-            }),
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Embed failed: ${errorText}`);
-        }
-
-        const data = await response.json();
-        return data.embeddings[0];
-    }
-
-    private loadIndex(appId: string): IndexItem[] {
-        const indexPath = this.getIndexPath(appId);
-
-        if (!fs.existsSync(indexPath)) {
-            return [];
-        }
-
-        return JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-    }
-
-    private cosineSimilarity(a: number[], b: number[]): number {
-        let dot = 0;
-        let normA = 0;
-        let normB = 0;
-
-        for (let i = 0; i < a.length; i++) {
-            dot += a[i] * b[i];
-            normA += a[i] * a[i];
-            normB += b[i] * b[i];
-        }
-
-        if (normA === 0 || normB === 0) {
-            return 0;
-        }
-
-        return dot / (Math.sqrt(normA) * Math.sqrt(normB));
-    }
-
     private async extractTextFromFile(filePath: string): Promise<string> {
         const ext = path.extname(filePath).toLowerCase();
 
@@ -203,7 +156,7 @@ export class RagService {
             return await parseDoc(filePath);
         }
 
-        throw new BadRequestException('Format file tidak didukung');
+        throw new BadRequestException('Unsupported file format');
     }
 
     listDocuments(appId: string): DocumentInfo[] {
@@ -250,7 +203,7 @@ export class RagService {
         const filePath = path.join(appDocsDir, filename);
 
         if (!fs.existsSync(filePath)) {
-            throw new NotFoundException('File tidak ditemukan');
+            throw new NotFoundException('File not found');
         }
 
         fs.writeFileSync(filePath, buffer);
@@ -270,7 +223,7 @@ export class RagService {
         const filePath = path.join(appDocsDir, filename);
 
         if (!fs.existsSync(filePath)) {
-            throw new NotFoundException('File tidak ditemukan');
+            throw new NotFoundException('File not found');
         }
 
         fs.unlinkSync(filePath);
@@ -292,48 +245,50 @@ export class RagService {
 
         if (files.length === 0) {
             throw new InternalServerErrorException(
-                `Tidak ada file .txt atau .pdf di folder docs/${appId}`,
+                `No .txt, .pdf, .doc or .docx files in docs/${appId}`,
             );
         }
 
-        const index: IndexItem[] = [];
+        const pending: Omit<ChunkRecord, 'embedding'>[] = [];
+        const indexedFiles: string[] = [];
 
         for (const file of files) {
             const fullPath = path.join(appDocsDir, file);
             const extractedText = await this.extractTextFromFile(fullPath);
 
             if (!extractedText.trim()) {
-                console.warn(`Skip file kosong / tidak terbaca: ${file}`);
+                console.warn(`Skipping empty or unreadable file: ${file}`);
                 continue;
             }
 
-            const chunks = this.chunkText(extractedText);
-
-            for (let i = 0; i < chunks.length; i++) {
-                const chunk = chunks[i];
-                const embedding = await this.ollamaEmbed(chunk);
-
-                index.push({
-                    id: `${appId}-${file}-${i}`,
-                    appId,
-                    file,
-                    chunkIndex: i,
-                    text: chunk,
-                    embedding,
-                });
-
-                console.log(`Indexed [${appId}]: ${file} chunk ${i + 1}/${chunks.length}`);
-            }
+            this.chunkText(extractedText).forEach((text, chunkIndex) =>
+                pending.push({ appId, file, chunkIndex, text }),
+            );
+            indexedFiles.push(file);
         }
 
-        const indexPath = this.getIndexPath(appId);
-        fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), 'utf8');
+        const startedAt = Date.now();
+        const embeddings = await this.llm.embed(
+            pending.map((chunk) => chunk.text),
+            'passage',
+        );
+        const chunks: ChunkRecord[] = pending.map((chunk, i) => ({
+            ...chunk,
+            embedding: embeddings[i],
+        }));
+
+        await this.vectorStore.replaceTenant(appId, this.llm.embedModel, chunks);
+
+        console.log(
+            `Indexed [${appId}] ${chunks.length} chunks from ${indexedFiles.length} files into ${this.vectorStore.kind} in ${Date.now() - startedAt} ms`,
+        );
 
         return {
-            message: 'Index berhasil dibuat',
+            message: 'Index built',
             appId,
-            totalChunks: index.length,
-            files,
+            vectorStore: this.vectorStore.kind,
+            totalChunks: chunks.length,
+            files: indexedFiles,
         };
     }
 
@@ -341,191 +296,133 @@ export class RagService {
         appId: string,
         question: string,
         topK = 3,
-    ): Promise<ScoredIndexItem[]> {
-        const index = this.loadIndex(appId);
+    ): Promise<ScoredChunk[]> {
+        this.validateAppId(appId);
 
-        if (index.length === 0) {
+        const [questionEmbedding] = await this.llm.embed([question], 'query');
+        const results = await this.vectorStore.search(
+            appId,
+            this.llm.embedModel,
+            questionEmbedding,
+            topK,
+        );
+
+        if (results.length === 0) {
             throw new InternalServerErrorException(
-                `Index kosong untuk ${appId}. Jalankan /rag/reindex dulu`,
+                `The index for ${appId} is empty. Run POST /rag/reindex first.`,
             );
         }
 
-        const questionEmbedding = await this.ollamaEmbed(question);
-
-        const scored: ScoredIndexItem[] = index.map((item) => ({
-            ...item,
-            score: this.cosineSimilarity(questionEmbedding, item.embedding),
-        }));
-
-        scored.sort((a, b) => b.score - a.score);
-
-        return scored.slice(0, topK);
+        return results;
     }
 
-    async askModel(
+    private buildMessages(
         appId: string,
         question: string,
-        contextChunks: ScoredIndexItem[],
-    ) {
+        contextChunks: ScoredChunk[],
+    ): ChatMessage[] {
         const contextText = contextChunks
             .map(
                 (chunk, idx) =>
-                    `[Sumber ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
+                    `[Source ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
             )
             .join('\n\n');
 
-        const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
+        return [
+            {
+                role: 'system',
+                content: [
+                    `You are the AI assistant for the "${appId}" knowledge base.`,
+                    'Answer ONLY from the document context provided in the user message.',
+                    'If the answer is not in the context, say you could not find that information in the documents. Never invent facts.',
+                    'Reply in the same language as the question.',
+                ].join(' '),
             },
-            body: JSON.stringify({
-                model: this.chatModel,
-                stream: false,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `Kamu adalah asisten AI untuk aplikasi ${appId}. Jawab hanya berdasarkan konteks dokumen yang diberikan. Jika jawaban tidak ada di konteks, jawab: "Saya tidak menemukan informasi itu di dokumen." Jangan mengarang.`,
-                    },
-                    {
-                        role: 'user',
-                        content: `App ID: ${appId}\n\nPertanyaan user:\n${question}\n\nKonteks dokumen:\n${contextText}`,
-                    },
-                ],
-            }),
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Chat failed: ${errorText}`);
-        }
-
-        const data = await response.json();
-
-        return {
-            appId,
-            answer: data?.message?.content || '',
-            sources: contextChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-                text: item.text,
-            })),
-        };
+            {
+                role: 'user',
+                content: `Question:\n${question}\n\nDocument context:\n${contextText}`,
+            },
+        ];
     }
 
     async chat(appId: string, question: string) {
         if (!question?.trim()) {
-            throw new BadRequestException('question wajib diisi');
+            throw new BadRequestException('question is required');
         }
 
-        const relevantChunks = await this.searchRelevantChunks(appId, question, 3);
+        const retrievalStart = Date.now();
+        const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
+        const retrievalMs = Date.now() - retrievalStart;
 
-        console.log('App:', appId);
-        console.log('Question:', question);
-        console.log(
-            'Top chunks:',
-            relevantChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-            })),
-        );
+        const generationStart = Date.now();
+        const result = await this.llm.chat(this.buildMessages(appId, question, relevantChunks));
+        const metrics = this.metrics(relevantChunks, retrievalMs, Date.now() - generationStart, result.usage);
+        this.logAnswer(appId, question, metrics);
 
-        return this.askModel(appId, question, relevantChunks);
+        return {
+            appId,
+            answer: result.text,
+            sources: toSources(relevantChunks),
+            metrics,
+        };
     }
 
-    async streamChat(appId: string, question: string, res: any) {
-        const relevantChunks = await this.searchRelevantChunks(appId, question, 3);
+    /** Server-sent events: `sources`, then `token`s, then `done` with metrics. Errors are reported by the controller. */
+    async streamChat(appId: string, question: string, res: Response) {
+        const retrievalStart = Date.now();
+        const relevantChunks = await this.searchRelevantChunks(appId, question, this.topK);
+        const retrievalMs = Date.now() - retrievalStart;
 
-        const contextText = relevantChunks
-            .map(
-                (chunk, idx) =>
-                    `[Sumber ${idx + 1} | ${chunk.file} | score=${chunk.score.toFixed(4)}]\n${chunk.text}`,
-            )
-            .join('\n\n');
+        writeEvent(res, { type: 'sources', data: toSources(relevantChunks) });
 
-        const response = await fetch(`${this.ollamaBaseUrl}/api/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model: this.chatModel,
-                stream: true,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `Kamu adalah asisten AI untuk aplikasi ${appId}. Jawab hanya berdasarkan konteks dokumen yang diberikan. Jika jawaban tidak ada di konteks, jawab: "Saya tidak menemukan informasi itu di dokumen." Jangan mengarang.`,
-                    },
-                    {
-                        role: 'user',
-                        content: `App ID: ${appId}\n\nPertanyaan user:\n${question}\n\nKonteks dokumen:\n${contextText}`,
-                    },
-                ],
-            }),
-        });
+        const generationStart = Date.now();
+        const usage = await this.llm.chatStream(
+            this.buildMessages(appId, question, relevantChunks),
+            (token) => writeEvent(res, { type: 'token', data: token }),
+        );
+        const metrics = this.metrics(relevantChunks, retrievalMs, Date.now() - generationStart, usage);
+        this.logAnswer(appId, question, metrics);
 
-        if (!response.ok || !response.body) {
-            const errorText = await response.text();
-            throw new InternalServerErrorException(`Chat failed: ${errorText}`);
-        }
-
-        const sourcePayload = {
-            type: 'sources',
-            data: relevantChunks.map((item) => ({
-                file: item.file,
-                chunkIndex: item.chunkIndex,
-                score: item.score,
-                text: item.text,
-            })),
-        };
-
-        res.write(`data: ${JSON.stringify(sourcePayload)}\n\n`);
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-
-                try {
-                    const parsed = JSON.parse(trimmed);
-                    const token = parsed?.message?.content || '';
-
-                    if (token) {
-                        res.write(
-                            `data: ${JSON.stringify({
-                                type: 'token',
-                                data: token,
-                            })}\n\n`,
-                        );
-                    }
-
-                    if (parsed?.done) {
-                        res.write(
-                            `data: ${JSON.stringify({
-                                type: 'done',
-                            })}\n\n`,
-                        );
-                    }
-                } catch (error) {
-                    console.error('Stream parse error:', error);
-                }
-            }
-        }
-
+        writeEvent(res, { type: 'done', metrics });
         res.end();
     }
+
+    private metrics(
+        chunks: ScoredChunk[],
+        retrievalMs: number,
+        generationMs: number,
+        usage: TokenUsage | null,
+    ): AnswerMetrics {
+        return {
+            chatModel: this.llm.chatModel,
+            embedModel: this.llm.embedModel,
+            vectorStore: this.vectorStore.kind,
+            retrievalMs,
+            generationMs,
+            inputTokens: usage?.inputTokens ?? null,
+            outputTokens: usage?.outputTokens ?? null,
+            topScore: chunks[0]?.score ?? null,
+        };
+    }
+
+    private logAnswer(appId: string, question: string, metrics: AnswerMetrics) {
+        console.log(
+            `[answer] app=${appId} retrieval=${metrics.retrievalMs}ms generation=${metrics.generationMs}ms ` +
+                `tokens=${metrics.inputTokens ?? '?'}/${metrics.outputTokens ?? '?'} topScore=${metrics.topScore?.toFixed(3) ?? '-'} ` +
+                `model=${metrics.chatModel} q="${question.slice(0, 80)}"`,
+        );
+    }
+}
+
+function toSources(chunks: ScoredChunk[]) {
+    return chunks.map((item) => ({
+        file: item.file,
+        chunkIndex: item.chunkIndex,
+        score: item.score,
+        text: item.text,
+    }));
+}
+
+function writeEvent(res: Response, event: Record<string, unknown>) {
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
 }

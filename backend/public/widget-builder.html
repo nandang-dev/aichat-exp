@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -64,8 +64,8 @@
 <body>
   <div class="card">
     <h1>Bubble Widget Builder</h1>
-    <p class="muted">Generate embed code dan preview widget langsung.</p>
-    <a href="/">← Kembali ke Chat</a>
+    <p class="muted">Generate the embed snippet and preview the widget live.</p>
+    <a href="/">← Back to chat</a>
   </div>
 
   <div class="card">
@@ -85,11 +85,11 @@
       </div>
       <div>
         <label><strong>Welcome Message</strong></label>
-        <input id="welcome" value="Halo! Ada yang bisa saya bantu?" />
+        <input id="welcome" value="Hi! How can I help you?" />
       </div>
       <div>
         <label><strong>Placeholder</strong></label>
-        <input id="placeholder" value="Tulis pertanyaan..." />
+        <input id="placeholder" value="Ask a question..." />
       </div>
       <div>
         <label><strong>Primary Color</strong></label>
@@ -108,7 +108,7 @@
 
   <div class="card">
     <h3>Preview Area</h3>
-    <p class="muted">Preview widget akan muncul sebagai bubble di halaman ini.</p>
+    <p class="muted">The widget preview appears as a chat bubble on this page.</p>
   </div>
 
   <script>
@@ -139,7 +139,7 @@
 
     async function loadApps() {
       const baseUrl = normalizeBaseUrl(apiBaseUrlEl.value);
-      if (appStatusEl) appStatusEl.textContent = 'Memuat daftar app...';
+      if (appStatusEl) appStatusEl.textContent = 'Loading the app list...';
 
       try {
         const res = await fetch(`${baseUrl}/rag/apps`);
@@ -152,11 +152,11 @@
         }
 
         if (!res.ok) {
-          throw new Error(apps.message || 'Gagal memuat daftar app');
+          throw new Error(apps.message || 'Failed to load the app list');
         }
 
         const savedAppId = localStorage.getItem('rag_app_id') || '';
-        const list = Array.isArray(apps) && apps.length ? apps : ['inovatrack'];
+        const list = Array.isArray(apps) && apps.length ? apps : ['demo'];
 
         appIdEl.innerHTML = '';
         list.forEach((appId) => {
@@ -171,15 +171,15 @@
         }
 
         localStorage.setItem('rag_app_id', appIdEl.value || list[0] || '');
-        if (appStatusEl) appStatusEl.textContent = `Sumber: ${baseUrl}`;
+        if (appStatusEl) appStatusEl.textContent = `Source: ${baseUrl}`;
       } catch (error) {
         appIdEl.innerHTML = '';
         const opt = document.createElement('option');
-        opt.value = 'inovatrack';
-        opt.textContent = 'inovatrack';
+        opt.value = 'demo';
+        opt.textContent = 'demo';
         appIdEl.appendChild(opt);
         if (appStatusEl)
-          appStatusEl.textContent = `Gagal memuat daftar app dari ${baseUrl}: ${error.message}`;
+          appStatusEl.textContent = `Failed to load the app list from ${baseUrl}: ${error.message}`;
       }
     }
 

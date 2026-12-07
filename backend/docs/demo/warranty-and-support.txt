@@ -1,0 +1,13 @@
+Brewly Coffee Supply - Warranty and Customer Support
+(Fictional company, used only as demo content for this RAG assistant.)
+
+Warranty
+All equipment has a 1-year warranty from the delivery date against manufacturing defects.
+The warranty does not cover damage from drops, water damage or using the grinder for anything other than coffee.
+For a warranty claim, email support@brewly.example with your order number, a description of the problem and a short video.
+We repair or replace the item within 10 business days of receiving it.
+
+Customer support
+Support is available Monday to Friday, 9:00 AM - 5:00 PM (UTC+7), by email at support@brewly.example or WhatsApp at +62 800 0000 0000.
+We reply to emails within one business day.
+Wholesale and cafe enquiries go to wholesale@brewly.example; the minimum wholesale order is 5 kg per month.

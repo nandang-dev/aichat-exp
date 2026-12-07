@@ -13,6 +13,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { RagService } from './rag.service';
 
 @Controller('rag')
@@ -34,7 +35,7 @@ export class RagController {
   @Get('documents')
   listDocuments(@Query('appId') appId: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.listDocuments(appId);
@@ -48,11 +49,11 @@ export class RagController {
     @Body('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!file) {
-      throw new BadRequestException('file wajib diisi');
+      throw new BadRequestException('file is required');
     }
 
     return this.ragService.saveDocument(appId, file.originalname, file.buffer);
@@ -67,11 +68,11 @@ export class RagController {
     @Body('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!file) {
-      throw new BadRequestException('file wajib diisi');
+      throw new BadRequestException('file is required');
     }
 
     return this.ragService.replaceDocument(appId, filename, file.buffer);
@@ -83,7 +84,7 @@ export class RagController {
     @Query('appId') appId: string,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.deleteDocument(appId, filename);
@@ -92,7 +93,7 @@ export class RagController {
   @Post('reindex')
   reindex(@Body('appId') appId: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.buildIndex(appId);
@@ -101,7 +102,7 @@ export class RagController {
   @Post('chat')
   chat(@Body('appId') appId: string, @Body('question') question: string) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     return this.ragService.chat(appId, question);
@@ -111,14 +112,14 @@ export class RagController {
   async chatStream(
     @Query('appId') appId: string,
     @Query('question') question: string,
-    @Res() res: any,
+    @Res() res: Response,
   ) {
     if (!appId) {
-      throw new BadRequestException('appId wajib diisi');
+      throw new BadRequestException('appId is required');
     }
 
     if (!question?.trim()) {
-      throw new BadRequestException('question wajib diisi');
+      throw new BadRequestException('question is required');
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -126,6 +127,14 @@ export class RagController {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    await this.ragService.streamChat(appId, question, res);
+    // Headers are already sent, so Nest's exception filter can no longer reply:
+    // report failures (empty index, missing model, provider down) as an SSE event.
+    try {
+      await this.ragService.streamChat(appId, question, res);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      res.write(`data: ${JSON.stringify({ type: 'error', data: message })}\n\n`);
+      res.end();
+    }
   }
 }
