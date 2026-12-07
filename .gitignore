@@ -1,6 +1,25 @@
-node_modules/
-.DS_Store
+# dependencies and build output
+/node_modules
+/dist
+/build
 
-# local config and generated per-tenant vector indexes
-backend/.env
-backend/data/
+# local config (secrets) and generated per-tenant vector indexes (json store)
+.env
+.env.*
+!.env.example
+/data
+
+# logs, coverage, temp
+logs
+*.log
+npm-debug.log*
+/coverage
+/.nyc_output
+.temp
+.tmp
+
+# OS / editors. .vscode is ignored entirely: tasks.json can auto-run commands on folder open.
+.DS_Store
+.idea/
+.vscode/
+*.sublime-workspace

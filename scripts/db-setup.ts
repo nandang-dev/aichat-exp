@@ -1,6 +1,6 @@
 /**
  * Applies sql/*.sql (in file-name order) to DATABASE_URL.
- * Usage: npm run db:setup   (reads backend/.env if present)
+ * Usage: npm run db:setup   (reads .env if present)
  * The SQL files are idempotent, so running this again is safe.
  */
 import { existsSync, readdirSync, readFileSync } from 'fs';
@@ -14,7 +14,7 @@ async function main(): Promise<void> {
 
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
-    throw new Error('DATABASE_URL is not set (add it to backend/.env or the environment).');
+    throw new Error('DATABASE_URL is not set (add it to .env or the environment).');
   }
 
   const sqlDir = join(__dirname, '..', 'sql');
