@@ -3,7 +3,7 @@ import { OpenAiCompatibleLlmClient } from './openai-compatible-llm-client';
 
 const DEFAULT_BASE_URL = 'http://localhost:11434/v1'; // Ollama's OpenAI-compatible endpoint
 
-/** Builds the LLM client from env; defaults run against a local Ollama. See backend/.env.example. */
+/** Builds the LLM client from env; defaults run against a local Ollama. See .env.example. */
 export function createLlmClient(env: NodeJS.ProcessEnv = process.env): LlmClient {
     const chatBaseURL = env.LLM_BASE_URL || DEFAULT_BASE_URL;
     // Ollama ignores the key, but the SDK requires a non-empty value.

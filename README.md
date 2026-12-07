@@ -39,7 +39,7 @@ question ──▶ embed as "query" ──▶ cosine search inside the tenant (H
 - **Metrics on every answer.** Responses (and the SSE `done` event) carry `retrievalMs`, `generationMs`, input/output tokens, the top similarity score and the models used, and each answer is logged on one line. That is the raw material for tracking cost, latency and retrieval quality per tenant.
 - **Grounding prompt + visible sources.** The system prompt restricts answers to the retrieved context and tells the model to say so when the answer is missing. Each source is returned with its file, chunk index and score, so a wrong answer can be traced back to retrieval or to generation.
 - **pgvector behind a small `VectorStore` interface.** `RagService` only calls `replaceTenant()` and `search()`. `PgVectorStore` is the default; `JsonVectorStore` (linear scan over a file) needs no database and serves as a reference implementation in tests.
-- **Plain SQL instead of an ORM.** There are three queries, and the interesting parts (the `<=>` operator, `vector_cosine_ops`, the HNSW index) are pgvector features that ORMs mostly hide or don't support. The schema is a versioned, idempotent script in `backend/sql/`, not generated migrations.
+- **Plain SQL instead of an ORM.** There are three queries, and the interesting parts (the `<=>` operator, `vector_cosine_ops`, the HNSW index) are pgvector features that ORMs mostly hide or don't support. The schema is a versioned, idempotent script in `sql/`, not generated migrations.
 - **Tenant filter + approximate index.** All tenants share one HNSW index. With a `WHERE app_id = ...` filter, a plain HNSW scan can return fewer than K rows, because it filters after finding the nearest neighbours. On pgvector 0.8+ the search turns on `hnsw.iterative_scan = relaxed_order` and re-sorts the candidates in a materialized CTE. The service detects the extension version at startup.
 - **Atomic reindex.** A tenant is reindexed with `DELETE` + one `INSERT ... SELECT unnest(...)` in a single transaction, so a failed reindex keeps the old index. Chunks are embedded in batches (`EMBED_BATCH_SIZE`) instead of one HTTP call per chunk.
 - **Fail fast on dimension mismatch.** The `vector(768)` column size is read from the catalog at startup, and every embedding is checked against it, so switching `EMBED_MODEL` to a model with another size produces a clear error instead of a failed insert halfway through.
@@ -53,9 +53,8 @@ Requirements: Node.js 20.12+, PostgreSQL with the [pgvector](https://github.com/
 ```bash
 # 1. Only for local models: ollama pull embeddinggemma && ollama pull qwen2.5:7b
 
-# 2. Dependencies (the DOC/DOCX parsers are declared in the root package.json)
+# 2. Dependencies
 npm install
-cd backend && npm install
 
 # 3. Config: set LLM_BASE_URL, LLM_API_KEY and models for your provider, plus DATABASE_URL
 cp .env.example .env
@@ -75,7 +74,7 @@ curl -X POST localhost:3000/rag/chat    -H 'Content-Type: application/json' \
      -d '{"appId":"demo","question":"Can I return opened coffee beans?"}'
 ```
 
-The `demo` tenant (`backend/docs/demo/`) holds three short documents for a fictional coffee shop.
+The `demo` tenant (`docs/demo/`) holds three short documents for a fictional coffee shop.
 
 | Page | URL |
 |---|---|
@@ -83,9 +82,26 @@ The `demo` tenant (`backend/docs/demo/`) holds three short documents for a ficti
 | Document manager (upload, replace, delete, reindex) | http://localhost:3000/documents.html |
 | Widget builder (generates the embed snippet) | http://localhost:3000/widget-builder.html |
 
+## Deploying with Docker / Coolify
+
+The `Dockerfile` builds a two-stage image (Node 22, runs as the non-root `node` user, health check on `GET /rag/test`). Build and run it anywhere:
+
+```bash
+docker build -t rag-assistant .
+docker run -p 3000:3000 --env-file .env rag-assistant
+```
+
+On [Coolify](https://coolify.io):
+
+1. New resource → this Git repository → build pack **Dockerfile** (base directory `/`).
+2. Port **3000**.
+3. Environment variables: the same keys as `.env.example` (mark `LLM_API_KEY` and `DATABASE_URL` as secrets). Postgres needs the pgvector extension, e.g. the `pgvector/pgvector:pg17` image.
+4. Persistent storage: mount a volume on `/app/docs` to keep uploaded documents across deploys (and on `/app/data` when `VECTOR_STORE=json`). An empty volume hides the bundled demo documents.
+5. After the first deploy, create the schema once from the container terminal: `npm run db:setup:prod`. Then `POST /rag/reindex` for each tenant.
+
 ## Configuration
 
-`backend/.env.example` is the setup used for the demo: chat and embeddings on the NVIDIA API Catalog (one free key works for both). Any OpenAI-compatible provider works by changing the base URL, key and model:
+`.env.example` is the setup used for the demo: chat and embeddings on the NVIDIA API Catalog (one free key works for both). Any OpenAI-compatible provider works by changing the base URL, key and model:
 
 | Provider | Base URL | Chat model | Embedding model |
 |---|---|---|---|
@@ -116,7 +132,7 @@ Defaults (when unset) target a local Ollama.
 
 ## Database
 
-`backend/sql/001_document_chunk.sql` creates:
+`sql/001_document_chunk.sql` creates:
 
 | Object | Purpose |
 |---|---|
@@ -125,7 +141,7 @@ Defaults (when unset) target a local Ollama.
 | `ix_document_chunk_app_id` | tenant filter and reindex delete |
 | `ix_document_chunk_embedding_hnsw` | HNSW index with `vector_cosine_ops` |
 
-Retrieval query (`backend/src/rag/vector-store/pg-vector-store.ts`):
+Retrieval query (`src/rag/vector-store/pg-vector-store.ts`):
 
 ```sql
 WITH candidate AS MATERIALIZED (

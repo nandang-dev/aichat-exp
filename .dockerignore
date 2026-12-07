@@ -1,0 +1,23 @@
+# secrets and local state never go into the image
+.env
+.env.*
+!.env.example
+data
+
+# installed / built inside the image
+node_modules
+dist
+dist-scripts
+
+# not needed at runtime
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+coverage
+test
+**/*.spec.ts
+*.md
+Dockerfile
+.dockerignore
