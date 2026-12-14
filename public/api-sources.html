@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Manage API Sources</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 1100px; margin: 30px auto; padding: 0 16px; background: #f7f7f7; }
+    .card { background: white; border-radius: 12px; padding: 16px; box-shadow: 0 2px 10px rgba(0,0,0,.08); margin-bottom: 16px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 8px; border: 1px solid #ccc; margin-top: 6px; }
+    textarea { min-height: 75px; }
+    .grid { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:12px; }
+    .row { display:flex; gap:10px; align-items:end; flex-wrap:wrap; }
+    .row > div { flex:1 1 260px; }
+    button { padding:10px 16px; border:none; border-radius:8px; cursor:pointer; margin-top:12px; margin-right:8px; }
+    .primary { background:#111827;color:white }.danger{background:#dc2626;color:white}.secondary{background:#e5e7eb;color:#111827}
+    table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ddd;padding:10px;text-align:left;vertical-align:top}
+    .muted{color:#6b7280}.error{color:#dc2626}.success{color:#15803d}
+    code{overflow-wrap:anywhere}
+    .parameter-list { border:1px solid #e5e7eb; border-radius:10px; padding:12px; background:#fafafa; }
+    .parameter-row { display:grid; grid-template-columns:minmax(110px,.7fr) minmax(180px,1.4fr) 90px minmax(100px,.7fr) 42px; gap:8px; align-items:end; padding:10px 0; border-bottom:1px solid #e5e7eb; }
+    .parameter-row:first-child { padding-top:0; }
+    .parameter-row:last-child { border-bottom:none; padding-bottom:0; }
+    .parameter-row label { display:block; font-size:12px; color:#4b5563; }
+    .parameter-row input, .parameter-row select { margin-top:4px; }
+    .remove-param { width:42px; height:42px; margin:0; background:#fee2e2; color:#b91c1c; font-weight:bold; }
+    @media (max-width:760px) { .parameter-row { grid-template-columns:1fr 42px; } .parameter-row .param-description { grid-column:1/-1; } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Manage API Sources</h1>
+    <p class="muted">Configure external GET APIs that the assistant may use as answer sources.</p>
+    <a href="/">← Back to chat</a>
+    <a href="/documents.html" style="margin-left:10px;">Manage Documents</a>
+    <a href="/api-keys.html" style="margin-left:10px;">Tenant API Keys</a>
+    <a href="/mcp-tools.html" style="margin-left:10px;">MCP Tools</a>
+  </div>
+
+  <div class="card row">
+    <div><label><strong>App ID</strong></label><select id="appId"></select></div>
+    <div><button class="secondary" onclick="loadSources()">Load API Sources</button></div>
+  </div>
+
+  <div class="card">
+    <label><strong>Tenant management API key</strong></label>
+    <input id="tenantApiKey" type="password" autocomplete="off" placeholder="Paste a key with manage scope" />
+    <p class="muted">Key is kept only in this page's memory and is not saved by the browser.</p>
+  </div>
+
+  <div class="card">
+    <h3 id="formTitle">Add API Source</h3>
+    <input id="sourceId" type="hidden" />
+    <div class="grid">
+      <div><label>Name</label><input id="name" placeholder="Customer Orders" /></div>
+      <div><label>URL</label><input id="url" placeholder="https://api.example.com/orders/{order_id}" /></div>
+      <div style="grid-column:1/-1"><label>What data does this API provide?</label><textarea id="description" placeholder="Returns an order status, customer name, items, and shipping updates. Use it for order lookup questions."></textarea></div>
+      <div>
+        <label>Authentication</label>
+        <select id="authType" onchange="toggleAuth()">
+          <option value="none">None</option><option value="bearer">Bearer token</option><option value="api_key">API key</option>
+        </select>
+      </div>
+      <div id="credentialField" style="display:none">
+        <label>Credential (leave blank to keep existing)</label><input id="credential" type="password" autocomplete="off" />
+      </div>
+      <div id="authNameField" style="display:none"><label>Header/query name</label><input id="authName" placeholder="X-API-Key" /></div>
+      <div id="authInField" style="display:none"><label>Credential location</label><select id="authIn"><option value="header">Header</option><option value="query">Query parameter</option></select></div>
+      <div><label>Enabled</label><select id="enabled"><option value="true">Yes</option><option value="false">No</option></select></div>
+      <div style="grid-column:1/-1">
+        <label><strong>API Parameters</strong></label>
+        <p class="muted" style="margin:4px 0 8px;">Add each value the API needs. Put <code>{parameter_name}</code> in the URL or use it as a query parameter.</p>
+        <div class="parameter-list">
+          <div id="parameterRows"></div>
+          <button type="button" class="secondary" onclick="addParameter()">+ Add Parameter</button>
+        </div>
+      </div>
+    </div>
+    <button class="primary" onclick="saveSource()">Save API Source</button>
+    <button class="secondary" onclick="resetForm()">Clear</button>
+    <div id="status" class="muted" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="card">
+    <h3>Configured Sources</h3>
+    <div id="sources">Not loaded yet.</div>
+  </div>
+
+  <script>
+    const appIdEl = document.getElementById('appId');
+    const tenantApiKeyEl = document.getElementById('tenantApiKey');
+    function tenantHeaders(extra = {}) {
+      const key = tenantApiKeyEl.value.trim();
+      if (!key) throw new Error('Enter a tenant API key with manage scope first');
+      return { ...extra, Authorization: `Bearer ${key}` };
+    }
+    async function loadApps() {
+      const res = await fetch('/rag/apps');
+      const apps = await res.json();
+      appIdEl.innerHTML = '';
+      for (const appId of (Array.isArray(apps) && apps.length ? apps : ['demo'])) {
+        const option=document.createElement('option'); option.value=appId; option.textContent=appId; appIdEl.appendChild(option);
+      }
+    }
+    function toggleAuth() {
+      const auth=document.getElementById('authType').value;
+      const show=auth!== 'none';
+      document.getElementById('credentialField').style.display=show?'block':'none';
+      document.getElementById('authNameField').style.display=auth==='api_key'?'block':'none';
+      document.getElementById('authInField').style.display=show?'block':'none';
+    }
+    function setStatus(message, ok=false) { const el=document.getElementById('status'); el.className=ok?'success':message.startsWith('Error')?'error':'muted'; el.textContent=message; }
+    function addParameter(parameter = {}) {
+      const row = document.createElement('div');
+      row.className = 'parameter-row';
+      row.innerHTML = `
+        <div>
+          <label>Parameter name</label>
+          <input class="param-name" placeholder="order_id" value="${escapeHtml(parameter.name || '')}" />
+        </div>
+        <div class="param-description">
+          <label>Description</label>
+          <input class="param-description-input" placeholder="The order identifier to look up" value="${escapeHtml(parameter.description || '')}" />
+        </div>
+        <div>
+          <label>Required</label>
+          <select class="param-required">
+            <option value="true"${parameter.required ? ' selected' : ''}>Yes</option>
+            <option value="false"${!parameter.required ? ' selected' : ''}>No</option>
+          </select>
+        </div>
+        <div>
+          <label>Example</label>
+          <input class="param-example" placeholder="ORD-123" value="${escapeHtml(parameter.example || '')}" />
+        </div>
+        <button type="button" class="remove-param" title="Remove parameter" aria-label="Remove parameter" onclick="this.closest('.parameter-row').remove()">×</button>`;
+      document.getElementById('parameterRows').appendChild(row);
+    }
+    function collectParameters() {
+      return Array.from(document.querySelectorAll('.parameter-row')).map(row => ({
+        name: row.querySelector('.param-name').value.trim(),
+        description: row.querySelector('.param-description-input').value.trim(),
+        required: row.querySelector('.param-required').value === 'true',
+        example: row.querySelector('.param-example').value.trim() || undefined,
+      })).filter(parameter => parameter.name);
+    }
+    async function loadSources() {
+      const appId=appIdEl.value;
+      setStatus('Loading...');
+      try {
+        const res=await fetch(`/rag/api-sources?appId=${encodeURIComponent(appId)}`,{headers:tenantHeaders()});
+        const data=await res.json(); if(!res.ok) throw new Error(data.message||'Failed');
+        document.getElementById('sources').innerHTML= data.length ? data.map(source=>`
+          <table><tbody>
+          <tr><td><strong>${escapeHtml(source.name)}</strong><br><span class="muted">${escapeHtml(source.description)}</span></td>
+          <td><code>${escapeHtml(source.url)}</code><br><span class="muted">${source.enabled?'Enabled':'Disabled'} · Credential ${source.credentialSet?'set':'not set'}</span></td>
+          <td><button class="secondary" onclick='editSource(${JSON.stringify(source).replaceAll("'","&#39;")})'>Edit</button>
+          <button class="secondary" onclick="testSource('${source.id}')">Test</button>
+          <button class="danger" onclick="deleteSource('${source.id}')">Delete</button></td></tr></tbody></table>`).join('') : '<span class="muted">No API sources configured.</span>';
+        setStatus(`Loaded ${data.length} source(s).`,true);
+      } catch(error) { setStatus('Error: '+error.message); }
+    }
+    function editSource(source) {
+      document.getElementById('formTitle').textContent='Edit API Source';
+      document.getElementById('sourceId').value=source.id;
+      document.getElementById('name').value=source.name;
+      document.getElementById('url').value=source.url;
+      document.getElementById('description').value=source.description;
+      document.getElementById('authType').value=source.authType;
+      document.getElementById('credential').value='';
+      document.getElementById('authName').value=source.authName||'';
+      document.getElementById('authIn').value=source.authIn;
+      document.getElementById('enabled').value=String(source.enabled);
+      document.getElementById('parameterRows').innerHTML='';
+      (source.parameters || []).forEach(parameter => addParameter(parameter));
+      if (!(source.parameters || []).length) addParameter();
+      toggleAuth(); setStatus('Editing '+source.name);
+    }
+    function resetForm(){
+      document.getElementById('formTitle').textContent='Add API Source';
+      document.querySelectorAll('#name,#url,#description,#credential,#authName').forEach(el=>el.value='');
+      document.getElementById('sourceId').value='';
+      document.getElementById('authType').value='none';
+      document.getElementById('authIn').value='header';
+      document.getElementById('enabled').value='true';
+      document.getElementById('parameterRows').innerHTML='';
+      addParameter();
+      toggleAuth();
+    }
+    async function saveSource(){
+      const parameters=collectParameters();
+      for (const parameter of parameters) {
+        if (!/^[a-zA-Z0-9_-]+$/.test(parameter.name)) {
+          setStatus('Error: Parameter names may only contain letters, numbers, dash, or underscore');
+          return;
+        }
+        if (!parameter.description) {
+          setStatus('Error: A description is required for every parameter');
+          return;
+        }
+      }
+      const names=parameters.map(parameter=>parameter.name);
+      if (new Set(names).size !== names.length) {
+        setStatus('Error: Parameter names must be unique');
+        return;
+      }
+      const body={name:document.getElementById('name').value,description:document.getElementById('description').value,url:document.getElementById('url').value,authType:document.getElementById('authType').value,credential:document.getElementById('credential').value||undefined,authName:document.getElementById('authName').value||undefined,authIn:document.getElementById('authIn').value,parameters,enabled:document.getElementById('enabled').value==='true'};
+      const id=document.getElementById('sourceId').value; const method=id?'PUT':'POST'; const url=`/rag/api-sources${id?'/'+encodeURIComponent(id):''}?appId=${encodeURIComponent(appIdEl.value)}`;
+      setStatus('Saving...');
+      try{const res=await fetch(url,{method,headers:tenantHeaders({'Content-Type':'application/json'}),body:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');resetForm();await loadSources();setStatus('API source saved.',true);}catch(error){setStatus('Error: '+error.message);}
+    }
+    async function deleteSource(id){if(!confirm('Delete this API source?'))return;try{const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appIdEl.value)}`,{method:'DELETE',headers:tenantHeaders()});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');await loadSources();}catch(error){setStatus('Error: '+error.message);}}
+    async function testSource(id){
+      const appId=appIdEl.value;
+      let source;
+      try {
+        const sourceRes=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appId)}`,{headers:tenantHeaders()});
+        source=await sourceRes.json();
+        if (!sourceRes.ok) throw new Error(source.message || 'Failed to load API source');
+      } catch(error) { setStatus('Error: '+error.message); return; }
+
+      const parameters={};
+      for (const parameter of source.parameters || []) {
+        const label=parameter.example
+          ? `${parameter.description} (example: ${parameter.example})`
+          : parameter.description;
+        const value=prompt(`${parameter.name}\n${label}`, parameter.example || '');
+        if (value === null) return;
+        if (parameter.required && !value.trim()) {
+          setStatus(`Error: ${parameter.name} is required`);
+          return;
+        }
+        if (value.trim()) parameters[parameter.name]=value.trim();
+      }
+      setStatus('Calling API...');
+      try{const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}/test?appId=${encodeURIComponent(appId)}`,{method:'POST',headers:tenantHeaders({'Content-Type':'application/json'}),body:JSON.stringify({parameters})});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');alert(JSON.stringify({status:data.status,url:data.url,data:data.data},null,2));setStatus(`Test returned HTTP ${data.status}.`,true);}catch(error){setStatus('Error: '+error.message);}
+    }
+    function escapeHtml(value){return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');}
+    loadApps().then(() => {
+      resetForm();
+      loadSources();
+    });
+  </script>
+</body>
+</html>

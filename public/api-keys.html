@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tenant API Keys</title>
+  <style>
+    body{font-family:Arial,sans-serif;max-width:900px;margin:30px auto;padding:0 16px;background:#f7f7f7}
+    .card{background:white;border-radius:12px;padding:16px;box-shadow:0 2px 10px rgba(0,0,0,.08);margin-bottom:16px}
+    input,select{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #ccc;margin-top:6px}
+    button{padding:10px 16px;border:0;border-radius:8px;cursor:pointer;margin:8px 8px 0 0}
+    .primary{background:#111827;color:white}.secondary{background:#e5e7eb;color:#111827}.danger{background:#dc2626;color:white}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;vertical-align:top;padding:10px;border-bottom:1px solid #ddd}
+    .muted{color:#6b7280}.error{color:#dc2626}.success{color:#15803d}
+    code{overflow-wrap:anywhere}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Tenant API Keys</h1>
+    <p class="muted">Generate and revoke tenant keys. The administrator token and generated key are kept only in this page's memory.</p>
+    <a href="/">← Back to chat</a>
+    <a href="/api-sources.html" style="margin-left:10px">Manage API Sources</a>
+    <a href="/mcp-tools.html" style="margin-left:10px">MCP Tools</a>
+  </div>
+  <div class="card grid">
+    <div><label><strong>App ID</strong></label><select id="appId"></select></div>
+    <div><label><strong>Administrator token</strong></label><input id="adminToken" type="password" autocomplete="off" /></div>
+  </div>
+  <div class="card">
+    <h3>Create tenant key</h3>
+    <div class="grid">
+      <div><label>Key name</label><input id="keyName" placeholder="Production MCP client" /></div>
+      <div><label>Permission</label><select id="scope"><option value="mcp">MCP access</option><option value="manage">Manage API sources + MCP</option></select></div>
+    </div>
+    <button class="primary" onclick="createKey()">Generate key</button>
+    <div id="newKey" style="display:none;margin-top:14px">
+      <p class="success"><strong>Copy this key now. It cannot be shown again.</strong></p>
+      <code id="newKeyValue"></code><br />
+      <button class="secondary" onclick="copyKey()">Copy key</button>
+    </div>
+    <div id="status" class="muted" style="margin-top:10px"></div>
+  </div>
+  <div class="card">
+    <h3>Active keys</h3>
+    <button class="secondary" onclick="loadKeys()">Refresh</button>
+    <div id="keys">Not loaded.</div>
+  </div>
+  <script>
+    const appIdEl=document.getElementById('appId');
+    const adminTokenEl=document.getElementById('adminToken');
+    function headers(extra={}) {
+      const token=adminTokenEl.value.trim();
+      if(!token) throw new Error('Enter the administrator token');
+      return {...extra,Authorization:`Bearer ${token}`};
+    }
+    function status(message,kind='muted') {
+      const el=document.getElementById('status'); el.className=kind; el.textContent=message;
+    }
+    async function loadApps() {
+      const response=await fetch('/rag/apps'); const apps=await response.json();
+      if(!response.ok) throw new Error(apps.message||'Failed to load tenants');
+      appIdEl.innerHTML='';
+      for(const appId of (Array.isArray(apps)&&apps.length?apps:['demo'])) {
+        const option=document.createElement('option'); option.value=appId; option.textContent=appId; appIdEl.appendChild(option);
+      }
+    }
+    async function loadKeys() {
+      try {
+        const response=await fetch(`/rag/admin/apps/${encodeURIComponent(appIdEl.value)}/api-keys`,{headers:headers()});
+        const data=await response.json(); if(!response.ok) throw new Error(data.message||'Failed to load keys');
+        const container=document.getElementById('keys');
+        if(!data.length){container.textContent='No active keys.';return;}
+        const table=document.createElement('table');
+        table.innerHTML='<thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Last used</th><th></th></tr></thead>';
+        const tbody=document.createElement('tbody');
+        for(const key of data) {
+          const row=document.createElement('tr');
+          const values=[key.name,key.prefix,(key.scopes||[]).join(', '),key.lastUsedAt||'Never'];
+          for(const value of values){const cell=document.createElement('td');cell.textContent=value;row.appendChild(cell);}
+          const action=document.createElement('td');
+          const button=document.createElement('button');button.className='danger';button.textContent='Revoke';button.onclick=()=>revokeKey(key.id);
+          action.appendChild(button);row.appendChild(action);tbody.appendChild(row);
+        }
+        table.appendChild(tbody);container.replaceChildren(table);
+        status(`Loaded ${data.length} active key(s).`,'success');
+      } catch(error) { status(`Error: ${error.message}`,'error'); }
+    }
+    async function createKey() {
+      const name=document.getElementById('keyName').value.trim();
+      if(!name){status('Error: Enter a key name','error');return;}
+      status('Generating key...');
+      try {
+        const response=await fetch(`/rag/admin/apps/${encodeURIComponent(appIdEl.value)}/api-keys`,{
+          method:'POST',headers:headers({'Content-Type':'application/json'}),
+          body:JSON.stringify({name,scopes:[document.getElementById('scope').value]}),
+        });
+        const data=await response.json(); if(!response.ok) throw new Error(data.message||'Failed to generate key');
+        document.getElementById('newKeyValue').textContent=data.key;
+        document.getElementById('newKey').style.display='block';
+        document.getElementById('keyName').value='';
+        status('Key generated. Copy and save it securely now.','success');
+        await loadKeys();
+      } catch(error) { status(`Error: ${error.message}`,'error'); }
+    }
+    async function revokeKey(id) {
+      if(!confirm('Revoke this tenant key? Existing MCP clients using it will lose access.')) return;
+      try {
+        const response=await fetch(`/rag/admin/apps/${encodeURIComponent(appIdEl.value)}/api-keys/${encodeURIComponent(id)}`,{
+          method:'DELETE',headers:headers(),
+        });
+        const data=await response.json();if(!response.ok)throw new Error(data.message||'Failed to revoke key');
+        status('Key revoked.','success');await loadKeys();
+      } catch(error) { status(`Error: ${error.message}`,'error'); }
+    }
+    async function copyKey() {
+      await navigator.clipboard.writeText(document.getElementById('newKeyValue').textContent);
+      status('Key copied to clipboard.','success');
+    }
+    appIdEl.addEventListener('change',()=>{
+      document.getElementById('newKey').style.display='none';
+      document.getElementById('newKeyValue').textContent='';
+      loadKeys();
+    });
+    loadApps().then(loadKeys).catch(error=>status(`Error: ${error.message}`,'error'));
+  </script>
+</body>
+</html>

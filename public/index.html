@@ -135,6 +135,9 @@
             Stream
         </label>
         <a href="/documents.html" style="margin-left:8px;">Manage Documents</a>
+        <a href="/api-sources.html" style="margin-left:8px;">Manage API Sources</a>
+        <a href="/api-keys.html" style="margin-left:8px;">Tenant API Keys</a>
+        <a href="/mcp-tools.html" style="margin-left:8px;">MCP Tools</a>
         <a href="/widget-builder.html" style="margin-left:8px;">Widget Builder</a>
     </div>
 
@@ -354,7 +357,13 @@
                 return;
             }
 
-            sourcesEl.innerHTML = sources.map(source => `
+            sourcesEl.innerHTML = sources.map(source => source.type === 'api' ? `
+        <div class="source">
+          <div><strong>API: ${escapeHtml(source.name)}</strong> — HTTP ${source.status}</div>
+          <div style="margin-top:8px"><code>${escapeHtml(source.url)}</code></div>
+          <div style="margin-top:8px">${escapeHtml(source.text || '')}</div>
+        </div>
+      ` : `
         <div class="source">
           <div><strong>${source.file}</strong> — chunk ${source.chunkIndex} — score ${Number(source.score).toFixed(4)}</div>
           <div style="margin-top:8px">${escapeHtml(source.text)}</div>

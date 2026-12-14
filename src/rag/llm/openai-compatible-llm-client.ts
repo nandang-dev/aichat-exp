@@ -7,6 +7,8 @@ import type {
 import type { EmbeddingCreateParams } from 'openai/resources/embeddings';
 import type {
     ChatMessage,
+    ChatTool,
+    ChatToolResult,
     ChatResult,
     EmbeddingInputType,
     LlmClient,
@@ -92,6 +94,53 @@ export class OpenAiCompatibleLlmClient implements LlmClient {
 
         return {
             text: completion.choices[0]?.message?.content ?? '',
+            usage: toUsage(completion.usage),
+        };
+    }
+
+    async chatWithTools(messages: ChatMessage[], tools: ChatTool[]): Promise<ChatToolResult> {
+        const params = {
+            ...this.config.chat.extraBody,
+            model: this.config.chat.model,
+            max_tokens: this.config.chat.maxTokens,
+            messages,
+            tools: tools.map((tool) => ({
+                type: 'function' as const,
+                function: {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.inputSchema,
+                },
+            })),
+            tool_choice: 'auto',
+            parallel_tool_calls: true,
+        } as ChatCompletionCreateParamsNonStreaming;
+
+        const completion = await this.call('Chat', () => this.chatApi.chat.completions.create(params));
+        const message = completion.choices[0]?.message;
+        const toolCalls = (message?.tool_calls || []).map((toolCall) => {
+            if (toolCall.type !== 'function') {
+                throw new InternalServerErrorException('The chat provider returned an unsupported tool call');
+            }
+            let args: unknown;
+            try {
+                args = JSON.parse(toolCall.function.arguments);
+            } catch {
+                throw new InternalServerErrorException(
+                    `The chat provider returned invalid arguments for tool "${toolCall.function.name}"`,
+                );
+            }
+            if (!args || typeof args !== 'object' || Array.isArray(args)) {
+                throw new InternalServerErrorException(
+                    `The chat provider returned non-object arguments for tool "${toolCall.function.name}"`,
+                );
+            }
+            return { name: toolCall.function.name, arguments: args as Record<string, unknown> };
+        });
+
+        return {
+            text: message?.content ?? '',
+            toolCalls,
             usage: toUsage(completion.usage),
         };
     }
