@@ -27,13 +27,13 @@ export type ApiSourceInput = {
   enabled: boolean;
 };
 
-export type ApiSource = ApiSourceInput & {
+export type ApiSource = Omit<ApiSourceInput, 'credential'> & {
   id: string;
   credentialSet: boolean;
 };
 
 export type ApiResult = {
-  source: ApiSource;
+  source: Pick<ApiSource, 'name'>;
   url: string;
   status: number;
   data: unknown;
@@ -141,13 +141,19 @@ export class ApiSourceService {
     let data: unknown = text;
     try {
       data = JSON.parse(text);
-    } catch {}
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
 
     return { source: this.publicSource(source), url: this.safeUrlForSource(url.toString(), source), status: response.status, data };
   }
 
   private normalize(appId: string, input: ApiSourceInput): StoredApiSource {
-    if (!input.name?.trim() || !input.description?.trim()) {
+    if (!input || typeof input !== 'object') {
+      throw new BadRequestException('API source payload must be an object');
+    }
+    if (typeof input.name !== 'string' || typeof input.description !== 'string' ||
+        !input.name.trim() || !input.description.trim()) {
       throw new BadRequestException('name and description are required');
     }
     this.validateUrl(input.url);
@@ -157,18 +163,48 @@ export class ApiSourceService {
     if (!['header', 'query'].includes(input.authIn)) {
       throw new BadRequestException('Invalid authIn');
     }
+    if (input.authName !== undefined && typeof input.authName !== 'string') {
+      throw new BadRequestException('authName must be a string');
+    }
+    if (input.authType === 'api_key' && input.authName &&
+        !/^[a-zA-Z0-9_-]+$/.test(input.authName)) {
+      throw new BadRequestException('API key header/query name may only contain letters, numbers, dash, and underscore');
+    }
+    if (input.credential !== undefined && typeof input.credential !== 'string') {
+      throw new BadRequestException('credential must be a string');
+    }
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+      throw new BadRequestException('enabled must be a boolean');
+    }
 
-    const parameters = (input.parameters || []).map((parameter) => ({
-      name: String(parameter.name || '').trim(),
-      description: String(parameter.description || '').trim(),
-      required: Boolean(parameter.required),
-      example: parameter.example ? String(parameter.example).trim() : undefined,
-    })).filter((parameter) => /^[a-zA-Z0-9_-]+$/.test(parameter.name));
+    if (!Array.isArray(input.parameters)) {
+      throw new BadRequestException('parameters must be an array');
+    }
+    if (input.parameters.length > 50) {
+      throw new BadRequestException('A maximum of 50 API parameters is supported');
+    }
+    const parameters = input.parameters.map((parameter) => {
+      if (!parameter || typeof parameter !== 'object') {
+        throw new BadRequestException('Each API parameter must be an object');
+      }
+      return {
+        name: String(parameter.name || '').trim(),
+        description: String(parameter.description || '').trim(),
+        required: Boolean(parameter.required),
+        example: parameter.example ? String(parameter.example).trim() : undefined,
+      };
+    });
 
     for (const parameter of parameters) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(parameter.name)) {
+        throw new BadRequestException(`Invalid parameter name "${parameter.name}"`);
+      }
       if (!parameter.description) {
         throw new BadRequestException(`Description is required for parameter "${parameter.name}"`);
       }
+    }
+    if (new Set(parameters.map((parameter) => parameter.name)).size !== parameters.length) {
+      throw new BadRequestException('API parameter names must be unique');
     }
 
     if (input.authType !== 'none' && !input.authName && input.authType === 'api_key') {
@@ -196,7 +232,10 @@ export class ApiSourceService {
         throw new BadRequestException(`Parameter "${parameter.name}" is required for "${source.name}"`);
       }
       if (value !== undefined && value !== null) {
-        rawUrl = rawUrl.replaceAll(`{${parameter.name}}`, encodeURIComponent(String(value)));
+        rawUrl = rawUrl.replaceAll(
+          `{${parameter.name}}`,
+          encodeURIComponent(parameterValue(value, parameter.name)),
+        );
       }
     }
 
@@ -208,7 +247,7 @@ export class ApiSourceService {
     for (const parameter of source.parameters) {
       const value = parameters[parameter.name];
       if (value !== undefined && value !== null && !source.url.includes(`{${parameter.name}}`)) {
-        url.searchParams.set(parameter.name, String(value));
+        url.searchParams.set(parameter.name, parameterValue(value, parameter.name));
       }
     }
 
@@ -225,19 +264,15 @@ export class ApiSourceService {
   }
 
   private safeUrlForSource(url: string, source: StoredApiSource): string {
-    try {
-      const parsed = new URL(url);
-      if (source.authType === 'api_key' && source.authIn === 'query') {
-        const credential = source.credentialEncrypted ? this.decrypt(source.credentialEncrypted) : undefined;
-        if (credential) parsed.searchParams.set(source.authName || 'api_key', '***');
-      }
-      if (source.authType === 'bearer' && source.authIn === 'query') {
-        parsed.searchParams.set('authorization', '***');
-      }
-      return parsed.toString();
-    } catch {
-      return source.url;
+    const parsed = new URL(url);
+    if (source.authType === 'api_key' && source.authIn === 'query') {
+      const credential = source.credentialEncrypted ? this.decrypt(source.credentialEncrypted) : undefined;
+      if (credential) parsed.searchParams.set(source.authName || 'api_key', '***');
     }
+    if (source.authType === 'bearer' && source.authIn === 'query') {
+      parsed.searchParams.set('authorization', '***');
+    }
+    return parsed.toString();
   }
 
   private validateUrl(rawUrl: string): void {
@@ -266,8 +301,11 @@ export class ApiSourceService {
     const file = this.filePath(appId);
     if (!fs.existsSync(file)) return [];
     try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return Array.isArray(data) ? data : [];
+      const data: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!Array.isArray(data) || !data.every(isStoredApiSource)) {
+        throw new Error('Stored sources do not match the expected schema');
+      }
+      return data;
     } catch {
       throw new ServiceUnavailableException('API source configuration is invalid');
     }
@@ -279,7 +317,7 @@ export class ApiSourceService {
   }
 
   private publicSource(source: StoredApiSource): ApiSource {
-    const { credentialEncrypted, credential, ...publicSource } = source;
+    const { credentialEncrypted, ...publicSource } = source;
     return { ...publicSource, credentialSet: Boolean(credentialEncrypted) };
   }
 
@@ -311,7 +349,37 @@ export class ApiSourceService {
   }
 }
 
-type StoredApiSource = ApiSourceInput & {
+type StoredApiSource = Omit<ApiSourceInput, 'credential'> & {
   id: string;
   credentialEncrypted?: string;
 };
+
+function parameterValue(value: unknown, name: string): string {
+  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+    throw new BadRequestException(`Parameter "${name}" must be a string, number, or boolean`);
+  }
+  return String(value);
+}
+
+function isStoredApiSource(value: unknown): value is StoredApiSource {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string' &&
+    'name' in value &&
+    typeof value.name === 'string' &&
+    'description' in value &&
+    typeof value.description === 'string' &&
+    'url' in value &&
+    typeof value.url === 'string' &&
+    'authType' in value &&
+    ['none', 'bearer', 'api_key'].includes(String(value.authType)) &&
+    'authIn' in value &&
+    ['header', 'query'].includes(String(value.authIn)) &&
+    'parameters' in value &&
+    Array.isArray(value.parameters) &&
+    'enabled' in value &&
+    typeof value.enabled === 'boolean'
+  );
+}

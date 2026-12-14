@@ -16,7 +16,8 @@ docs/<appId>/ ──▶ extract text ──▶ chunk 800 chars ──▶ embed a
                  ┌──────────────── answering (POST /rag/chat, GET /rag/chat/stream) ─┐
 question ──▶ embed as "query" ──▶ cosine search inside the tenant (HNSW) ──▶ top-K chunks
                                                                           │
-         answer + sources ◀── CHAT_MODEL with a grounding system prompt ◀─┘
+         answer + sources ◀── CHAT_MODEL with a grounding system prompt ◀─┤
+                                                                          └─▶ MCP tools for registered external APIs
          + metrics (JSON, or SSE: sources, tokens, done with metrics)
 ```
 
@@ -27,6 +28,8 @@ question ──▶ embed as "query" ──▶ cosine search inside the tenant (H
 | Generation | Chat Completions, blocking or streamed; e.g. `nvidia/nemotron-3.5-lightning-30b-a3b` or `qwen2.5:7b` |
 | Embeddings | Embeddings API in batches, 768 dimensions; e.g. `nvidia/nemotron-3.5-embed-1b` or `embeddinggemma` |
 | Vector store | Postgres + pgvector (HNSW, cosine) with plain SQL via `pg`; or one JSON file per tenant (`VECTOR_STORE=json`) |
+| External API tools | MCP server (Streamable HTTP) dynamically exposes enabled API sources as tools |
+| Tenant access | Per-tenant API keys, stored as SHA-256 hashes, with `mcp` and `manage` scopes |
 | Parsing | `pdf-parse` (PDF), `mammoth` (DOCX), `textract` (DOC) |
 | Front end | Static HTML: chat page, document manager, widget builder, `widget.js` |
 
@@ -45,6 +48,8 @@ question ──▶ embed as "query" ──▶ cosine search inside the tenant (H
 - **Fail fast on dimension mismatch.** The `vector(768)` column size is read from the catalog at startup, and every embedding is checked against it, so switching `EMBED_MODEL` to a model with another size produces a clear error instead of a failed insert halfway through.
 - **Fixed-size character chunks (800 / 150 overlap).** Simple and predictable. Splitting on headings or sentences would preserve meaning better and is a known improvement.
 - **Streaming over SSE.** The client receives the sources event first and then the tokens, so the UI can show citations before the answer finishes.
+- **External APIs through MCP tools.** Each enabled API source is exposed by a tenant-scoped MCP server. Chat connects to the same MCP tool registry in-process, lets the LLM select a tool, validates its arguments against the tool schema, executes it, and uses the result as answer context.
+- **Tenant API keys.** MCP clients authenticate with `Authorization: Bearer <tenant-key>`. Keys are generated with cryptographic randomness, stored only as SHA-256 hashes, scoped to one tenant, and can be revoked. A separate administrator token provisions keys.
 
 ## Running locally
 
@@ -81,6 +86,8 @@ The `demo` tenant (`docs/demo/`) holds three short documents for a fictional cof
 | Chat | http://localhost:3000/ |
 | Document manager (upload, replace, delete, reindex) | http://localhost:3000/documents.html |
 | API source manager | http://localhost:3000/api-sources.html |
+| Tenant API keys | http://localhost:3000/api-keys.html |
+| MCP tools and connection details | http://localhost:3000/mcp-tools.html |
 | Widget builder (generates the embed snippet) | http://localhost:3000/widget-builder.html |
 
 ## Deploying with Docker / Coolify
@@ -97,7 +104,7 @@ On [Coolify](https://coolify.io):
 1. New resource → this Git repository → build pack **Dockerfile** (base directory `/`).
 2. Port **3000**.
 3. Environment variables: the same keys as `.env.example` (mark `LLM_API_KEY` and `DATABASE_URL` as secrets). Postgres needs the pgvector extension, e.g. the `pgvector/pgvector:pg17` image.
-4. Persistent storage: mount a volume on `/app/docs` to keep uploaded documents across deploys (and on `/app/data` when `VECTOR_STORE=json`). An empty volume hides the bundled demo documents.
+4. Persistent storage: mount a volume on `/app/docs` to keep uploaded documents across deploys and on `/app/data` for API sources, tenant API keys, and JSON vector indexes. An empty volume on `/app/docs` hides the bundled demo documents.
 5. After the first deploy, create the schema once from the container terminal: `npm run db:setup:prod` (it also creates the database). Until then the app stays up and healthy, and reindex/chat answer 503 with this hint. Then `POST /rag/reindex` for each tenant.
 
 ## Configuration
@@ -129,7 +136,11 @@ Defaults (when unset) target a local Ollama.
 | `VECTOR_STORE` | `json` | `pgvector` or `json` (`.env.example` uses `pgvector`) |
 | `DATABASE_URL` | – | Postgres connection string, required for `pgvector` |
 | `DOCS_DIR` | `docs` | Root of per-tenant document folders |
-| `DATA_DIR` | `data` | Where the `json` store writes per-tenant indexes |
+| `DATA_DIR` | `data` | Per-tenant JSON indexes, API-source config, and tenant-key storage |
+| `API_SOURCE_ENCRYPTION_KEY` | – | Encryption key for API-source credentials |
+| `API_KEY_ADMIN_TOKEN` | – | Administrator bearer token for generating, listing, and revoking tenant keys |
+
+Set both security variables to long random values before using API sources or tenant keys. Keep them stable across restarts and deployments; losing either key prevents decrypting existing API credentials or administering tenant API keys.
 
 ## Database
 
@@ -168,6 +179,35 @@ SELECT * FROM candidate ORDER BY distance;            -- score = 1 - distance
 | POST | `/rag/reindex` | `{ appId }` | Rebuild the tenant's index |
 | POST | `/rag/chat` | `{ appId, question }` | `answer`, `sources` and `metrics` as JSON |
 | GET | `/rag/chat/stream` | `?appId=&question=` | SSE events: `sources`, `token`, `done` (with `metrics`), `error` |
+| POST | `/mcp/:appId` | Bearer tenant key (`mcp` scope) | MCP Streamable HTTP endpoint; tools are generated from enabled API sources |
+| GET | `/rag/mcp/tools?appId=` | Bearer tenant key (`mcp` scope) | JSON preview of generated MCP tools |
+| UI | `/mcp-tools.html` | Tenant key (`mcp` scope) | Inspect tenant tools and copy MCP connection details |
+| POST | `/rag/admin/apps/:appId/api-keys` | Admin bearer token | Generate a tenant key; the raw key is returned once |
+| GET | `/rag/admin/apps/:appId/api-keys` | Admin bearer token | List active key metadata (never returns key values) |
+| DELETE | `/rag/admin/apps/:appId/api-keys/:id` | Admin bearer token | Revoke a tenant key |
+
+### Provision a tenant key
+
+Set `API_KEY_ADMIN_TOKEN` in the environment, then create a key. The administrator token is separate from tenant keys:
+
+```bash
+curl -X POST http://localhost:3000/rag/admin/apps/demo/api-keys \
+  -H "Authorization: Bearer $API_KEY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"MCP client","scopes":["mcp"]}'
+```
+
+The response contains the plaintext tenant key once. Save it securely. Use scope `manage` for the API-source manager; that scope also includes `mcp`. The key-management page at `/api-keys.html` can also create and revoke keys.
+
+Connect an MCP client to `http://localhost:3000/mcp/demo` with:
+
+```http
+Authorization: Bearer <tenant-api-key>
+```
+
+The same key can inspect tool definitions through `GET /rag/mcp/tools?appId=demo`. Chat uses the same generated MCP tools over an in-process MCP transport; the configured chat model/provider must support OpenAI-compatible tool calling.
+
+API-source list/create/update/delete/test routes require a tenant key with `manage` scope. MCP and API-source management have tenant-key checks. The existing document-management and chat REST endpoints are still unauthenticated and must not be exposed publicly until authentication is added there as well.
 
 ## Embedding the widget
 
@@ -180,7 +220,9 @@ SELECT * FROM candidate ORDER BY distance;            -- score = 1 - distance
 
 ## Known limitations and next steps
 
-- No authentication: any caller can read or change any tenant. This has to be added before a public deployment.
+- The MCP endpoint and API-source management are tenant-key protected, but the existing chat and document REST endpoints do not yet authenticate callers.
+- Tenant keys currently use one global bootstrap administrator token for provisioning; per-user admin roles and audit history are not implemented.
+- API keys are stored in the `DATA_DIR` volume. Back it up securely; without that data, existing tenant keys are invalidated.
 - No automated accuracy evaluation yet. Planned: a question set with expected sources, plus retrieval hit-rate and groundedness scores.
 - Metrics are returned and logged, not yet stored or aggregated.
 - Fixed-size chunking; heading- or sentence-aware splitting would keep more meaning per chunk.

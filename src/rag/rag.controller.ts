@@ -11,48 +11,63 @@ import {
   UploadedFile,
   UseInterceptors,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { RagService } from './rag.service';
 import { ApiSourceService } from './api-source/api-source.service';
+import type { ApiSourceInput } from './api-source/api-source.service';
+import { TenantApiKeyGuard, RequireApiKeyScope } from './api-key/tenant-api-key.guard';
+import { ApiSourceMcpService } from './mcp/api-source-mcp.service';
 
 @Controller('rag')
 export class RagController {
   constructor(
     private readonly ragService: RagService,
     private readonly apiSourceService: ApiSourceService,
+    private readonly apiSourceMcp: ApiSourceMcpService,
   ) { }
 
   @Get('api-sources')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
   listApiSources(@Query('appId') appId: string) {
     if (!appId) throw new BadRequestException('appId is required');
     return this.apiSourceService.list(appId);
   }
 
   @Post('api-sources')
-  createApiSource(@Query('appId') appId: string, @Body() body: any) {
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
+  createApiSource(@Query('appId') appId: string, @Body() body: ApiSourceInput) {
     if (!appId) throw new BadRequestException('appId is required');
     return this.apiSourceService.create(appId, body);
   }
 
   @Get('api-sources/:id')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
   getApiSource(@Query('appId') appId: string, @Param('id') id: string) {
     if (!appId) throw new BadRequestException('appId is required');
     return this.apiSourceService.get(appId, id);
   }
 
   @Put('api-sources/:id')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
   updateApiSource(
     @Query('appId') appId: string,
     @Param('id') id: string,
-    @Body() body: any,
+    @Body() body: ApiSourceInput,
   ) {
     if (!appId) throw new BadRequestException('appId is required');
     return this.apiSourceService.update(appId, id, body);
   }
 
   @Delete('api-sources/:id')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
   deleteApiSource(@Query('appId') appId: string, @Param('id') id: string) {
     if (!appId) throw new BadRequestException('appId is required');
     this.apiSourceService.delete(appId, id);
@@ -60,6 +75,8 @@ export class RagController {
   }
 
   @Post('api-sources/:id/test')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('manage')
   testApiSource(
     @Query('appId') appId: string,
     @Param('id') id: string,
@@ -67,6 +84,14 @@ export class RagController {
   ) {
     if (!appId) throw new BadRequestException('appId is required');
     return this.apiSourceService.call(appId, id, body.parameters || {});
+  }
+
+  @Get('mcp/tools')
+  @UseGuards(TenantApiKeyGuard)
+  @RequireApiKeyScope('mcp')
+  listMcpTools(@Query('appId') appId: string) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceMcp.listTools(appId);
   }
 
   @Get('test')
@@ -93,8 +118,7 @@ export class RagController {
   @Post('upload')
   @UseInterceptors(FileInterceptor('file'))
   upload(
-    //@ts-ignore
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: { originalname: string; buffer: Buffer },
     @Body('appId') appId: string,
   ) {
     if (!appId) {
@@ -112,8 +136,7 @@ export class RagController {
   @UseInterceptors(FileInterceptor('file'))
   replaceDocument(
     @Param('filename') filename: string,
-    //@ts-ignore
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: { originalname: string; buffer: Buffer },
     @Body('appId') appId: string,
   ) {
     if (!appId) {

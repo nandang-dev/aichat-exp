@@ -44,13 +44,16 @@ Pertanyaan + appId
   |
   +--> Pencarian dokumen melalui embedding
   |
-  +--> Pemilihan API source yang relevan
+  +--> MCP client meminta tools tenant
           |
           v
-       Eksekusi HTTP GET
+       LLM memilih tool + parameter
           |
           v
-Gabungkan dokumen dan respons API
+       MCP server memanggil API GET
+          |
+          v
+Gabungkan hasil MCP dan dokumen
   |
   v
 LLM menghasilkan jawaban + citation
@@ -77,12 +80,13 @@ LLM menghasilkan jawaban + citation
 1. Developer mengelola API melalui halaman API Source.
 2. Sistem menyimpan URL, deskripsi, parameter, dan autentikasi.
 3. Pertanyaan pengguna dianalisis oleh AI.
-4. Sistem memilih API yang relevan dari katalog API tenant.
-5. AI memilih nilai parameter yang tersedia dalam pertanyaan.
-6. Backend memanggil API eksternal melalui HTTP GET.
-7. Respons JSON dikonversi menjadi konteks yang dapat dibaca LLM.
+4. API source aktif otomatis dipublikasikan sebagai MCP tools khusus tenant.
+5. LLM memilih MCP tool yang relevan dan mengisi argumen berdasarkan pertanyaan.
+6. Backend menjalankan tool melalui MCP; MCP tool memanggil API eksternal melalui HTTP GET.
+7. Respons API dikembalikan melalui MCP sebagai konteks untuk LLM.
 8. Jawaban menggabungkan data dokumen dan data API.
 9. UI menampilkan sumber dokumen dan API beserta detail respons.
+10. Developer dapat memasukkan tenant MCP key di halaman MCP Tools untuk melihat daftar tool dan menyalin detail koneksi MCP.
 
 ---
 
@@ -118,7 +122,7 @@ URL dapat menggunakan placeholder:
 https://api.example.com/orders/{order_id}
 ```
 
-Parameter yang tidak digunakan sebagai placeholder otomatis dikirim sebagai query parameter.
+Parameter yang tidak digunakan sebagai placeholder otomatis dikirim sebagai query parameter. Schema parameter ini juga menjadi input schema MCP tool.
 
 ---
 
@@ -155,6 +159,8 @@ Credential tidak ditampilkan kembali setelah disimpan.
 | DOC parser | Textract |
 | Deployment | Docker |
 | UI | HTML, CSS, dan JavaScript |
+| MCP | Official MCP TypeScript SDK dengan Streamable HTTP dan in-memory transport |
+| Tool schema | Zod |
 
 ---
 
@@ -190,6 +196,8 @@ Data dipisahkan pada beberapa level:
 - Vector search hanya pada tenant terkait.
 - API source disimpan per tenant.
 - Credential API disimpan per tenant.
+- MCP server hanya memublikasikan tools untuk tenant pada endpoint yang diminta.
+- Tenant API key terikat ke satu `appId` dan memiliki scope `mcp` atau `manage`.
 - Hasil chat dapat mencantumkan tenant yang digunakan.
 
 `appId` divalidasi agar hanya menerima karakter huruf, angka, dash, dan underscore.
@@ -202,6 +210,11 @@ Data dipisahkan pada beberapa level:
 - Encryption key dibaca dari `API_SOURCE_ENCRYPTION_KEY`.
 - Credential tidak dikembalikan oleh API management.
 - Credential tidak dikirim ke LLM.
+- API key tenant hanya ditampilkan satu kali; storage menyimpan SHA-256 hash dan metadata.
+- MCP endpoint dan API source management memvalidasi Bearer API key tenant.
+- Halaman MCP Tools hanya memakai key di memori browser untuk mengambil daftar tools; key tidak disimpan atau disertakan dalam detail koneksi yang disalin.
+- Key dengan scope `manage` dapat mengubah API source; scope ini juga mencakup `mcp`.
+- API key admin terpisah digunakan untuk menerbitkan dan mencabut tenant keys.
 - API eksternal harus menggunakan HTTP atau HTTPS.
 - Respons eksternal diperlakukan sebagai data, bukan instruksi.
 - Request API memiliki timeout 10 detik.
@@ -236,15 +249,13 @@ sources -> token -> token -> done + metrics
 
 Alur chat gabungan:
 
-1. Embed pertanyaan.
-2. Cari dokumen relevan.
-3. Tinjau katalog API source tenant.
-4. Pilih API yang relevan.
-5. Ekstrak dan validasi parameter.
-6. Panggil API.
-7. Gabungkan hasil dokumen dan API.
-8. Kirim konteks ke LLM.
-9. Hasilkan jawaban dan tampilkan sources.
+1. Embed pertanyaan dan cari dokumen relevan.
+2. Chat menghubungkan MCP client internal melalui in-memory transport.
+3. MCP client meminta `tools/list`; server menyediakan tool dari API source tenant yang aktif.
+4. LLM memilih tool dan membuat argumen sesuai input schema.
+5. Backend menjalankan `tools/call` melalui MCP; tool memvalidasi argumen dan memanggil API.
+6. Hasil tool digabungkan dengan chunk dokumen sebagai konteks.
+7. LLM membuat jawaban dan UI menampilkan sources.
 
 Prompt sistem:
 
@@ -269,12 +280,14 @@ Prompt sistem:
 
 ## 16. Batasan Saat Ini
 
-- Belum tersedia authentication pada API aplikasi.
+- MCP endpoint dan API source management sudah dilindungi tenant API key; REST endpoint chat dan pengelolaan dokumen belum memerlukan autentikasi.
+- Penerbitan dan pencabutan tenant key memakai satu administrator token global.
+- Model/provider chat harus mendukung OpenAI-compatible tool calling agar chat dapat memilih MCP tools.
 - Belum ada OAuth 2.0 untuk API eksternal.
 - Belum mendukung POST, PUT, PATCH, dan DELETE.
 - Belum ada pagination otomatis.
 - Belum ada penyimpanan history atau agregasi metric historis.
-- Routing API masih bergantung pada hasil pemilihan LLM.
+- Pemilihan API source tetap bergantung pada hasil tool calling dari LLM.
 - Belum ada evaluasi kualitas retrieval otomatis.
 - Chunking masih berbasis karakter, bukan heading atau semantic chunking.
 - Belum ada allowlist domain untuk API eksternal.
@@ -286,7 +299,7 @@ Prompt sistem:
 
 ### Keamanan dan akses
 
-- Menambahkan authentication.
+- Menambahkan authentication pada REST endpoint chat dan pengelolaan dokumen.
 - Menambahkan role-based access control.
 - Menyimpan credential pada secret manager.
 - Menambahkan allowlist domain.
@@ -316,7 +329,7 @@ Prompt sistem:
 - Menyimpan API audit log.
 - Menyimpan dan mengagregasi metrics.
 - Menambahkan dashboard cost dan latency.
-- Menambahkan MCP atau tool ecosystem untuk source yang lebih kompleks.
+- Menambahkan MCP resources/prompts dan tool ecosystem untuk source yang lebih kompleks.
 
 ---
 

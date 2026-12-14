@@ -33,11 +33,19 @@
     <p class="muted">Configure external GET APIs that the assistant may use as answer sources.</p>
     <a href="/">← Back to chat</a>
     <a href="/documents.html" style="margin-left:10px;">Manage Documents</a>
+    <a href="/api-keys.html" style="margin-left:10px;">Tenant API Keys</a>
+    <a href="/mcp-tools.html" style="margin-left:10px;">MCP Tools</a>
   </div>
 
   <div class="card row">
     <div><label><strong>App ID</strong></label><select id="appId"></select></div>
     <div><button class="secondary" onclick="loadSources()">Load API Sources</button></div>
+  </div>
+
+  <div class="card">
+    <label><strong>Tenant management API key</strong></label>
+    <input id="tenantApiKey" type="password" autocomplete="off" placeholder="Paste a key with manage scope" />
+    <p class="muted">Key is kept only in this page's memory and is not saved by the browser.</p>
   </div>
 
   <div class="card">
@@ -80,6 +88,12 @@
 
   <script>
     const appIdEl = document.getElementById('appId');
+    const tenantApiKeyEl = document.getElementById('tenantApiKey');
+    function tenantHeaders(extra = {}) {
+      const key = tenantApiKeyEl.value.trim();
+      if (!key) throw new Error('Enter a tenant API key with manage scope first');
+      return { ...extra, Authorization: `Bearer ${key}` };
+    }
     async function loadApps() {
       const res = await fetch('/rag/apps');
       const apps = await res.json();
@@ -134,7 +148,7 @@
       const appId=appIdEl.value;
       setStatus('Loading...');
       try {
-        const res=await fetch(`/rag/api-sources?appId=${encodeURIComponent(appId)}`);
+        const res=await fetch(`/rag/api-sources?appId=${encodeURIComponent(appId)}`,{headers:tenantHeaders()});
         const data=await res.json(); if(!res.ok) throw new Error(data.message||'Failed');
         document.getElementById('sources').innerHTML= data.length ? data.map(source=>`
           <table><tbody>
@@ -193,14 +207,14 @@
       const body={name:document.getElementById('name').value,description:document.getElementById('description').value,url:document.getElementById('url').value,authType:document.getElementById('authType').value,credential:document.getElementById('credential').value||undefined,authName:document.getElementById('authName').value||undefined,authIn:document.getElementById('authIn').value,parameters,enabled:document.getElementById('enabled').value==='true'};
       const id=document.getElementById('sourceId').value; const method=id?'PUT':'POST'; const url=`/rag/api-sources${id?'/'+encodeURIComponent(id):''}?appId=${encodeURIComponent(appIdEl.value)}`;
       setStatus('Saving...');
-      try{const res=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');resetForm();await loadSources();setStatus('API source saved.',true);}catch(error){setStatus('Error: '+error.message);}
+      try{const res=await fetch(url,{method,headers:tenantHeaders({'Content-Type':'application/json'}),body:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');resetForm();await loadSources();setStatus('API source saved.',true);}catch(error){setStatus('Error: '+error.message);}
     }
-    async function deleteSource(id){if(!confirm('Delete this API source?'))return;const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appIdEl.value)}`,{method:'DELETE'});const data=await res.json();if(!res.ok)setStatus('Error: '+(data.message||'Failed'));else{await loadSources();}}
+    async function deleteSource(id){if(!confirm('Delete this API source?'))return;try{const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appIdEl.value)}`,{method:'DELETE',headers:tenantHeaders()});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');await loadSources();}catch(error){setStatus('Error: '+error.message);}}
     async function testSource(id){
       const appId=appIdEl.value;
       let source;
       try {
-        const sourceRes=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appId)}`);
+        const sourceRes=await fetch(`/rag/api-sources/${encodeURIComponent(id)}?appId=${encodeURIComponent(appId)}`,{headers:tenantHeaders()});
         source=await sourceRes.json();
         if (!sourceRes.ok) throw new Error(source.message || 'Failed to load API source');
       } catch(error) { setStatus('Error: '+error.message); return; }
@@ -219,7 +233,7 @@
         if (value.trim()) parameters[parameter.name]=value.trim();
       }
       setStatus('Calling API...');
-      try{const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}/test?appId=${encodeURIComponent(appId)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters})});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');alert(JSON.stringify({status:data.status,url:data.url,data:data.data},null,2));setStatus(`Test returned HTTP ${data.status}.`,true);}catch(error){setStatus('Error: '+error.message);}
+      try{const res=await fetch(`/rag/api-sources/${encodeURIComponent(id)}/test?appId=${encodeURIComponent(appId)}`,{method:'POST',headers:tenantHeaders({'Content-Type':'application/json'}),body:JSON.stringify({parameters})});const data=await res.json();if(!res.ok)throw new Error(data.message||'Failed');alert(JSON.stringify({status:data.status,url:data.url,data:data.data},null,2));setStatus(`Test returned HTTP ${data.status}.`,true);}catch(error){setStatus('Error: '+error.message);}
     }
     function escapeHtml(value){return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');}
     loadApps().then(() => {

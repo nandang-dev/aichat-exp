@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCP Tools</title>
+  <style>
+    body{font-family:Arial,sans-serif;max-width:1000px;margin:30px auto;padding:0 16px;background:#f7f7f7}
+    .card{background:white;border-radius:12px;padding:16px;box-shadow:0 2px 10px rgba(0,0,0,.08);margin-bottom:16px}
+    input,select{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #ccc;margin-top:6px}
+    button{padding:10px 16px;border:0;border-radius:8px;cursor:pointer;margin:8px 8px 0 0}
+    .primary{background:#111827;color:white}.secondary{background:#e5e7eb;color:#111827}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .tool{border:1px solid #e5e7eb;border-radius:8px;padding:12px;margin-top:10px}
+    .muted{color:#6b7280}.error{color:#dc2626}.success{color:#15803d}
+    code,pre{overflow-wrap:anywhere;white-space:pre-wrap}
+    pre{background:#f3f4f6;padding:12px;border-radius:8px}
+    @media(max-width:640px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>MCP Tools</h1>
+    <p class="muted">Enter a tenant MCP key to inspect the tools available to that tenant.</p>
+    <a href="/">← Back to chat</a>
+    <a href="/api-keys.html" style="margin-left:10px">Tenant API Keys</a>
+    <a href="/api-sources.html" style="margin-left:10px">Manage API Sources</a>
+  </div>
+
+  <div class="card grid">
+    <div>
+      <label for="appId"><strong>App ID</strong></label>
+      <select id="appId"></select>
+    </div>
+    <div>
+      <label for="tenantKey"><strong>Tenant MCP key</strong></label>
+      <input id="tenantKey" type="password" autocomplete="off" placeholder="Paste a key with mcp scope" />
+      <span class="muted">Used for this request only; never saved in the browser.</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <button id="loadButton" class="primary" type="button">Get MCP tools</button>
+    <div id="status" class="muted" role="status" aria-live="polite"></div>
+  </div>
+
+  <section id="connection" class="card" hidden>
+    <h2>Share connection details</h2>
+    <p><strong>MCP server URL</strong><br /><code id="serverUrl"></code></p>
+    <p><strong>Transport</strong><br />Streamable HTTP</p>
+    <p><strong>Authentication header</strong><br /><code>Authorization: Bearer &lt;tenant-mcp-key&gt;</code></p>
+    <p class="muted">Share the server URL and a dedicated tenant key securely. Do not share the administrator or encryption key.</p>
+    <button id="copyDetails" class="secondary" type="button">Copy connection details</button>
+  </section>
+
+  <section id="toolSection" class="card" hidden>
+    <h2>Available tools (<span id="toolCount">0</span>)</h2>
+    <div id="tools"></div>
+    <details style="margin-top:16px">
+      <summary>Raw tool list JSON</summary>
+      <pre id="rawTools"></pre>
+    </details>
+  </section>
+
+  <script>
+    const appIdEl = document.getElementById('appId');
+    const tenantKeyEl = document.getElementById('tenantKey');
+    const statusEl = document.getElementById('status');
+    const connectionEl = document.getElementById('connection');
+    const toolSectionEl = document.getElementById('toolSection');
+    let connectionDetails = '';
+
+    function setStatus(message, kind = 'muted') {
+      statusEl.className = kind;
+      statusEl.textContent = message;
+    }
+
+    async function loadApps() {
+      const response = await fetch('/rag/apps');
+      const apps = await response.json();
+      if (!response.ok) throw new Error(apps.message || 'Failed to load tenants');
+
+      const tenantIds = Array.isArray(apps) && apps.length ? apps : ['demo'];
+      appIdEl.replaceChildren();
+      for (const appId of tenantIds) {
+        const option = document.createElement('option');
+        option.value = appId;
+        option.textContent = appId;
+        appIdEl.appendChild(option);
+      }
+    }
+
+    function renderTools(tools) {
+      const container = document.getElementById('tools');
+      container.replaceChildren();
+
+      if (!tools.length) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'No enabled API sources are published as MCP tools for this tenant.';
+        container.appendChild(empty);
+      }
+
+      for (const tool of tools) {
+        const article = document.createElement('article');
+        article.className = 'tool';
+        const name = document.createElement('h3');
+        name.textContent = tool.name || 'Unnamed tool';
+        const description = document.createElement('p');
+        description.textContent = tool.description || '';
+        const schemaLabel = document.createElement('strong');
+        schemaLabel.textContent = 'Input schema';
+        const schema = document.createElement('pre');
+        schema.textContent = JSON.stringify(tool.inputSchema || {}, null, 2);
+        article.append(name, description, schemaLabel, schema);
+        container.appendChild(article);
+      }
+
+      document.getElementById('toolCount').textContent = String(tools.length);
+      document.getElementById('rawTools').textContent = JSON.stringify(tools, null, 2);
+      toolSectionEl.hidden = false;
+    }
+
+    async function getMcpTools() {
+      const appId = appIdEl.value;
+      const key = tenantKeyEl.value.trim();
+      if (!appId) {
+        setStatus('Select a tenant first.', 'error');
+        return;
+      }
+      if (!key) {
+        setStatus('Enter a tenant key with mcp scope.', 'error');
+        return;
+      }
+
+      setStatus('Loading MCP tools...');
+      connectionEl.hidden = true;
+      toolSectionEl.hidden = true;
+      document.getElementById('loadButton').disabled = true;
+      try {
+        const response = await fetch(`/rag/mcp/tools?appId=${encodeURIComponent(appId)}`, {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || `Request failed (${response.status})`);
+        if (!Array.isArray(data)) throw new Error('The server returned an invalid tool list');
+
+        const serverUrl = `${window.location.origin}/mcp/${encodeURIComponent(appId)}`;
+        document.getElementById('serverUrl').textContent = serverUrl;
+        connectionDetails = [
+          `MCP server URL: ${serverUrl}`,
+          'Transport: Streamable HTTP',
+          'Authentication: Authorization: Bearer <tenant-mcp-key>',
+        ].join('\n');
+        renderTools(data);
+        connectionEl.hidden = false;
+        setStatus(`Loaded ${data.length} MCP tool(s).`, 'success');
+      } catch (error) {
+        setStatus(`Error: ${error.message}`, 'error');
+      } finally {
+        document.getElementById('loadButton').disabled = false;
+      }
+    }
+
+    async function copyConnectionDetails() {
+      try {
+        await navigator.clipboard.writeText(connectionDetails);
+        setStatus('Connection details copied. Add the tenant key through your MCP client’s secure settings.', 'success');
+      } catch {
+        setStatus('Could not access the clipboard. Copy the server URL and transport details manually.', 'error');
+      }
+    }
+
+    document.getElementById('loadButton').addEventListener('click', getMcpTools);
+    document.getElementById('copyDetails').addEventListener('click', copyConnectionDetails);
+    appIdEl.addEventListener('change', () => {
+      tenantKeyEl.value = '';
+      connectionEl.hidden = true;
+      toolSectionEl.hidden = true;
+      setStatus('Tenant changed. Enter its MCP key to load tools.');
+    });
+
+    loadApps().catch(error => setStatus(`Error: ${error.message}`, 'error'));
+  </script>
+</body>
+</html>
