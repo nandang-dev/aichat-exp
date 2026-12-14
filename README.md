@@ -80,6 +80,7 @@ The `demo` tenant (`docs/demo/`) holds three short documents for a fictional cof
 |---|---|
 | Chat | http://localhost:3000/ |
 | Document manager (upload, replace, delete, reindex) | http://localhost:3000/documents.html |
+| API source manager | http://localhost:3000/api-sources.html |
 | Widget builder (generates the embed snippet) | http://localhost:3000/widget-builder.html |
 
 ## Deploying with Docker / Coolify

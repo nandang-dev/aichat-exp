@@ -15,10 +15,59 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { RagService } from './rag.service';
+import { ApiSourceService } from './api-source/api-source.service';
 
 @Controller('rag')
 export class RagController {
-  constructor(private readonly ragService: RagService) { }
+  constructor(
+    private readonly ragService: RagService,
+    private readonly apiSourceService: ApiSourceService,
+  ) { }
+
+  @Get('api-sources')
+  listApiSources(@Query('appId') appId: string) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceService.list(appId);
+  }
+
+  @Post('api-sources')
+  createApiSource(@Query('appId') appId: string, @Body() body: any) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceService.create(appId, body);
+  }
+
+  @Get('api-sources/:id')
+  getApiSource(@Query('appId') appId: string, @Param('id') id: string) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceService.get(appId, id);
+  }
+
+  @Put('api-sources/:id')
+  updateApiSource(
+    @Query('appId') appId: string,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceService.update(appId, id, body);
+  }
+
+  @Delete('api-sources/:id')
+  deleteApiSource(@Query('appId') appId: string, @Param('id') id: string) {
+    if (!appId) throw new BadRequestException('appId is required');
+    this.apiSourceService.delete(appId, id);
+    return { message: 'API source deleted' };
+  }
+
+  @Post('api-sources/:id/test')
+  testApiSource(
+    @Query('appId') appId: string,
+    @Param('id') id: string,
+    @Body() body: { parameters?: Record<string, unknown> },
+  ) {
+    if (!appId) throw new BadRequestException('appId is required');
+    return this.apiSourceService.call(appId, id, body.parameters || {});
+  }
 
   @Get('test')
   test() {

@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { RagController } from './rag.controller';
 import { RagService } from './rag.service';
+import { ApiSourceService } from './api-source/api-source.service';
 
 describe('RagController', () => {
   let controller: RagController;
@@ -14,6 +15,17 @@ describe('RagController', () => {
           useValue: {
             buildIndex: jest.fn(),
             chat: jest.fn(),
+          },
+        },
+        {
+          provide: ApiSourceService,
+          useValue: {
+            list: jest.fn(),
+            get: jest.fn(),
+            create: jest.fn(),
+            update: jest.fn(),
+            delete: jest.fn(),
+            call: jest.fn(),
           },
         },
       ],

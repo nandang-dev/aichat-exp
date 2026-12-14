@@ -4,6 +4,7 @@ import { VECTOR_STORE } from './vector-store/vector-store.interface';
 import type { VectorStore } from './vector-store/vector-store.interface';
 import { LLM_CLIENT } from './llm/llm-client.interface';
 import type { LlmClient } from './llm/llm-client.interface';
+import { ApiSourceService } from './api-source/api-source.service';
 
 describe('RagService', () => {
   let service: RagService;
@@ -26,6 +27,13 @@ describe('RagService', () => {
         RagService,
         { provide: VECTOR_STORE, useValue: store },
         { provide: LLM_CLIENT, useValue: llm },
+        {
+          provide: ApiSourceService,
+          useValue: {
+            list: jest.fn().mockReturnValue([]),
+            call: jest.fn(),
+          },
+        },
       ],
     }).compile();
 

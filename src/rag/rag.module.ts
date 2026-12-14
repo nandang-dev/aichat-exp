@@ -7,6 +7,7 @@ import { LLM_CLIENT } from './llm/llm-client.interface';
 import { JsonVectorStore } from './vector-store/json-vector-store';
 import { PgVectorStore } from './vector-store/pg-vector-store';
 import { VECTOR_STORE, VectorStore } from './vector-store/vector-store.interface';
+import { ApiSourceService } from './api-source/api-source.service';
 
 /** Picks the vector store from VECTOR_STORE (json | pgvector). */
 function createVectorStore(): VectorStore {
@@ -31,6 +32,7 @@ function createVectorStore(): VectorStore {
   controllers: [RagController],
   providers: [
     RagService,
+    ApiSourceService,
     { provide: VECTOR_STORE, useFactory: createVectorStore },
     { provide: LLM_CLIENT, useFactory: () => createLlmClient() },
   ],
